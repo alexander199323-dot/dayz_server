@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { agentProfile } from './sgc_agent_profiles.mjs';
+import { modelDecisionKey, projectWorkInterval, rankGoals, shouldConsultModel, summarizePlannerWindow,
+  survivalGoal, survivalResponse, terminalReceipt }
+  from './sgc_agent_decisions.mjs';
+import { materialExpedition, nextExpeditionStep, recordExpeditionStep, rememberWaypointFailure, routeLeg, waypointAvailable }
+  from './sgc_expeditions.mjs';
+import { updateGoalPlan } from './sgc_goal_plan.mjs';
+
+test('patrol avoids failed ground approaches after reload, then permits them after a personality-dependent cooldown', () => {
+  const origin = { x: 0, z: 0 };
+  const target = routeLeg(origin, { x: 160, z: 0 }, 80);
+  const alternative = routeLeg(origin, { x: 0, z: 160 }, 80);
+  const cautious = { riskTolerance: 1, traits: { caution: 85 } };
+  const bold = { riskTolerance: 5, traits: { caution: 20 } };
+  const failure = 'No dry, clear ground near the planned waypoint';
+  const saved = rememberWaypointFailure([], origin, target, failure, cautious, 1000);
+  const reloaded = JSON.parse(JSON.stringify(saved));
+  const afterThreeMinutes = 181000;
+  assert.equal(waypointAvailable(reloaded, origin, { x: 86, z: 2 }, afterThreeMinutes), false);
+  assert.equal(waypointAvailable(reloaded, origin, alternative, afterThreeMinutes), true);
+  assert.equal(waypointAvailable(rememberWaypointFailure([], origin, target, failure, bold, 1000),
+    origin, target, afterThreeMinutes), true);
+  assert.equal(waypointAvailable(reloaded, origin, target, 481000), true);
+});
+
+test('a stalled path rejects its approach and accepts a different route to the same waypoint', () => {
+  const origin = { x: 0, z: 0 };
+  const farApproach = { x: 35, z: 60 };
+  const target = { x: 80, z: 0 };
+  const profile = agentProfile('viktor');
+  const failure = '45s ohne Fortschritt, dist=80';
+  const recorded = rememberWaypointFailure([], origin, target, failure, profile, 1000);
+  assert.equal(waypointAvailable(recorded, origin, target, 1100), false);
+  assert.equal(waypointAvailable(recorded, farApproach, target, 1100), true);
+  const both = rememberWaypointFailure(recorded, farApproach, target, failure, profile, 1100);
+  assert.equal(both.length, 2);
+  assert.equal(waypointAvailable(both, farApproach, target, 1200), false);
+  assert.equal(rememberWaypointFailure(both, origin, target, 'A living on-foot survivor out of combat is required', profile, 1200), both);
+});
+
+test('the active roster has 30 distinct stable profiles with complete bounded ratings', () => {
+  const slots = ['viktor', 'birgit', 'hanna', ...Array.from({ length: 27 }, (_, i) => 'sgcworld' + String(i + 1).padStart(2, '0'))];
+  const profiles = slots.map(agentProfile);
+  assert.equal(new Set(profiles.map(profile => profile.name)).size, 30);
+  assert.equal(new Set(profiles.map(profile => profile.id)).size, 30);
+  for (const profile of profiles) {
+    assert.deepEqual(Object.keys(profile.ratings).sort(), ['build', 'crafting', 'explore', 'iq', 'medical',
+      'modded', 'pvp', 'social', 'stealth', 'strategy', 'survival', 'trading']);
+    assert.ok(Object.values(profile.ratings).every(value => Number.isInteger(value) && value >= 1 && value <= 5));
+    assert.equal(Object.keys(profile.traits).length, 16);
+    assert.ok(Object.values(profile.traits).every(value => Number.isInteger(value) && value >= 0 && value <= 100));
+    assert.ok(profile.ambition && profile.archetype && profile.schedule);
+  }
+  assert.equal(agentProfile('constructor'), null);
+  assert.equal(agentProfile('sgcworld09').name, 'Idun Berg');
+});
+
+test('profile differences change the ordering of the same eligible actions', () => {
+  const profile = agentProfile('sgcworld01');
+  const goals = new Set(['patrol', 'greet_survivor']);
+  const explorer = { ...profile, ratings: { ...profile.ratings, explore: 5, social: 1 } };
+  const diplomat = { ...profile, ratings: { ...profile.ratings, explore: 1, social: 5 } };
+  assert.deepEqual(rankGoals(goals, explorer), ['patrol', 'greet_survivor']);
+  assert.deepEqual(rankGoals(goals, diplomat), ['greet_survivor', 'patrol']);
+});
+
+test('only a matching terminal server receipt can become a recorded outcome', () => {
+  const pending = { id: 'test', goal: 'greet_survivor' };
+  assert.equal(terminalReceipt(pending, { id: 'old', status: 'done' }), null);
+  assert.equal(terminalReceipt(pending, { id: 'test', status: 'running' }), null);
+  assert.deepEqual(terminalReceipt(pending, { id: 'test', status: 'failed', detail: 'Unavailable' }),
+    { ...pending, status: 'failed', detail: 'Unavailable' });
+  assert.equal(terminalReceipt(pending, { id: 'test', status: 'done' }).status, 'done');
+});
+
+test('an expedition survives an unrelated interruption and skips an unreachable destination after reload', () => {
+  const origin = { x: 0, z: 0 };
+  const first = { x: 200, z: 0, kind: 'InfectedIndustrial' };
+  const second = { x: 0, z: 300, kind: 'InfectedIndustrial' };
+  const sites = [first, second];
+  const expedition = materialExpedition(null, ['Nail', 'WoodenPlank']);
+  assert.deepEqual(nextExpeditionStep(expedition, origin, sites, [], 1000), { x: 80, y: 0, z: 0 });
+  const restored = JSON.parse(JSON.stringify(expedition));
+  assert.equal(materialExpedition(restored, ['WoodenPlank', 'Nail']), restored);
+  assert.deepEqual(restored.site, first);
+  recordExpeditionStep(restored, null, 'failed', 2000);
+  assert.equal(restored.checked[0].outcome, 'blocked');
+  assert.deepEqual(nextExpeditionStep(restored, origin, sites, [], 3000), { x: 0, y: 0, z: 80 });
+  assert.deepEqual(restored.site, second);
+});
+
+test('a surveyed building is distinguished from blocked access and blocked entries expire', () => {
+  const site = { x: 20, z: 0, kind: 'InfectedVillage' };
+  const expedition = materialExpedition(null, ['Paper']);
+  assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 0).searchKey, '20:0');
+  recordExpeditionStep(expedition, '20:0', 'done', 10);
+  assert.equal(expedition.checked[0].outcome, 'approached');
+  assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 20), null);
+  assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 1800021).searchKey, '20:0');
+});
+
+test('a paper expedition can choose nearby industrial loot over distant residential areas', () => {
+  const industrial = { x: 140, z: 0, kind: 'InfectedIndustrial' };
+  const village = { x: 300, z: 0, kind: 'InfectedVillage' };
+  const expedition = materialExpedition(null, ['Paper']);
+  nextExpeditionStep(expedition, { x: 0, z: 0 }, [village, industrial], [], 100);
+  assert.equal(expedition.site, industrial);
+});
+
+test('a settlement plan retains its stage, missing resources and project through treatment and restart', () => {
+  const profile = agentProfile('viktor');
+  const observation = { projectId: 'clan:settlement', stage: 'headquarters', missing: ['Nail'], supported: true };
+  let plan = updateGoalPlan(null, observation, profile, 100);
+  plan = updateGoalPlan(plan, { ...observation, interruption: 'Treat bleeding' }, profile, 200);
+  assert.equal(plan.status, 'suspended');
+  plan = updateGoalPlan(JSON.parse(JSON.stringify(plan)), observation, profile, 300);
+  assert.equal(plan.status, 'active');
+  assert.equal(plan.stage, 'headquarters');
+  assert.equal(plan.projectId, 'clan:settlement');
+  assert.deepEqual(plan.missing, ['Nail']);
+  assert.match(plan.reason, /Resuming/);
+  updateGoalPlan(plan, { ...observation, stage: 'frames' }, profile, 400);
+  assert.deepEqual(plan.completed, ['blueprint', 'headquarters']);
+  assert.deepEqual(plan.remaining, ['frames', 'floors']);
+});
+
+test('hunger suspends construction even when the survivor must search for food', () => {
+  const planObservation = { projectId: 'clan:settlement', stage: 'headquarters', missing: ['Nail'], supported: true };
+  const profile = agentProfile('viktor');
+  const input = { npc: { water: 4500, energy: 1750, stomach_volume: 0 }, inventory: [], nearby: [], now: 200 };
+  const response = survivalResponse(input);
+  const options = new Map([['gather_clan_hq_material', {}], ['search_building', {}], ['patrol', {}]]);
+  assert.equal(survivalGoal(response, options), 'search_building');
+  const previous = updateGoalPlan(null, planObservation, profile, 100);
+  const suspended = updateGoalPlan(previous, { ...planObservation, interruption: response.need }, profile, 200);
+  assert.equal(suspended.status, 'suspended');
+  const recovered = survivalResponse({ ...input, npc: { ...input.npc, energy: 1850 } });
+  const resumed = updateGoalPlan(JSON.parse(JSON.stringify(suspended)), { ...planObservation, interruption: recovered?.need }, profile, 300);
+  assert.equal(resumed.status, 'active');
+  assert.equal(resumed.stage, 'headquarters');
+  assert.deepEqual(resumed.missing, ['Nail']);
+});
+
+test('thirst prioritizes a safe held drink and approaches an observed reachable well', () => {
+  const npc = { water: 1770, energy: 4000, pos_x: 10, pos_y: 0.1, pos_z: 30 };
+  const nextFloor = { kind: 'water', x: 10, y: 4, z: 30, distance: 3.9 };
+  const well = { kind: 'water', x: 10, y: 0.1, z: 40, distance: 10 };
+  const context = { npc, nearby: [nextFloor, well], inventory: [], now: 1000 };
+  const approach = survivalResponse(context);
+  assert.equal(approach.goal, 'approach_well');
+  assert.deepEqual(approach.action, { action: 'move_to', x: 10, y: 0, z: 39 });
+  const reachable = { ...well, z: 33, distance: 3 };
+  assert.equal(survivalResponse({ ...context, nearby: [nextFloor, reachable] }).goal, 'drink_well');
+  assert.equal(survivalResponse({ ...context, inventory: [{ liquid_safe: true, health: 80, quantity: 150 }] }).goal, 'drink');
+  assert.equal(survivalResponse({ ...context, inventory: [{ liquid_safe: false, health: 80, quantity: 150 }] }).goal, 'approach_well');
+  const cooldown = new Map([[approach.key, 2000]]);
+  assert.deepEqual(survivalResponse({ ...context, retryAfter: cooldown, drink: { classname: 'SodaCan_Cola' } }).action,
+    { action: 'pickup', text: 'SodaCan_Cola' });
+});
+
+test('digestion keeps a construction plan suspended without another consumption or building command', () => {
+  const response = survivalResponse({ npc: { water: 1600, energy: 1700, stomach_volume: 1170 }, inventory: [
+    { liquid_safe: true, health: 100, quantity: 100 },
+  ], nearby: [], now: 100 });
+  assert.equal(response.need, 'thirst');
+  assert.equal(survivalGoal(response, new Map([['place_clan_hq', {}], ['patrol', {}]])), null);
+  const bleeding = new Map([['find_dressing', {}]]);
+  assert.equal(survivalGoal(response, bleeding), 'find_dressing');
+});
+
+test('time spent suspended survives reload and does not expire the construction stage', () => {
+  const profile = agentProfile('viktor');
+  const observation = { projectId: 'clan:settlement', stage: 'headquarters', missing: ['Nail'], supported: true };
+  const lifetime = 2 * 60 * 60 * 1000;
+  let plan = updateGoalPlan(null, observation, profile, 100);
+  plan = updateGoalPlan(plan, { ...observation, interruption: 'Hunger' }, profile, 1100);
+  const snapshot = JSON.parse(JSON.stringify(plan));
+  plan = updateGoalPlan(snapshot, observation, profile, lifetime + 1100);
+  assert.equal(plan.status, 'active');
+  assert.equal(plan.startedAt, 100);
+  assert.equal(plan.pausedMs, lifetime);
+  plan = updateGoalPlan(plan, observation, profile, 2 * lifetime + 100);
+  assert.equal(plan.status, 'abandoned');
+  assert.match(plan.reason, /time budget/);
+});
+
+test('cautious and bold agents recover from the same navigation failures differently', () => {
+  const base = agentProfile('viktor');
+  const cautious = { ...base, riskTolerance: 1, traits: { ...base.traits, caution: 95 } };
+  const bold = { ...base, riskTolerance: 5, traits: { ...base.traits, caution: 20 } };
+  const site = { x: 60, z: 10, kind: 'InfectedIndustrial' };
+  const recording = profile => {
+    const expedition = materialExpedition(null, ['Nail']);
+    expedition.site = site;
+    recordExpeditionStep(expedition, '60:10', 'failed', 100, profile);
+    recordExpeditionStep(expedition, '60:10', 'failed', 200, profile);
+    return expedition.checked[0];
+  };
+  assert.equal(recording(cautious).outcome, 'unreachable_for_expedition');
+  assert.equal(recording(bold).outcome, 'blocked');
+  assert.ok(recording(cautious).until > recording(bold).until);
+  const observation = { projectId: 'clan:settlement', stage: 'frames', missing: ['Nail'], supported: true };
+  const plan = { ...updateGoalPlan(null, observation, cautious, 1), failures: 6 };
+  assert.equal(updateGoalPlan(structuredClone(plan), observation, cautious, 300).status, 'abandoned');
+  assert.equal(updateGoalPlan(structuredClone(plan), observation, bold, 300).status, 'active');
+});
+test('planner measurement counts event receipts inside the window and uses observed token usage only', () => {
+  const now = 3700000;
+  const busy = 3650000;
+  const events = [
+    { event: 'model_decision', at: 50000, slot: 'one', outcome: 'accepted', latencyMs: 9999 },
+    { event: 'model_decision', at: busy, slot: 'one', outcome: 'accepted', latencyMs: 300, promptTokens: 20, completionTokens: 2 },
+    { event: 'model_decision', at: busy, slot: 'one', outcome: 'timeout', latencyMs: 2500 },
+    { event: 'model_repeated_input', at: busy, slot: 'one' },
+    { event: 'action', at: busy, slot: 'one', goal: 'seek_base_material' },
+    { event: 'action', at: busy + 1, slot: 'one', goal: 'seek_base_material' },
+    { event: 'action_receipt', at: busy + 1, status: 'failed', action: 'move_to', goal: 'seek_base_material' },
+    { event: 'action_receipt', at: now, status: 'done', action: 'move_to', goal: 'seek_base_material' },
+  ];
+  const stats = summarizePlannerWindow(events, ['one', 'two'], 0, now);
+  assert.equal(stats.windowMs, 3600000);
+  assert.equal(stats.model.requests, 2);
+  assert.equal(stats.model.repeatedInputsSkipped, 1);
+  assert.equal(stats.model.meanLatencyMs, 1400);
+  assert.equal(stats.model.peakLatencyMs, 2500);
+  assert.equal(stats.model.meanInputTokens, 20);
+  assert.deepEqual(stats.model.byAgent, { one: { requests: 2, hourlyRate: 2 }, two: { requests: 0, hourlyRate: 0 } });
+  assert.deepEqual(stats.actions, { issued: 2, confirmed: 1, failed: 1, failedNavigation: 1, arrivedExpeditions: 1,
+    consecutiveSameGoals: 1 });
+  assert.equal(summarizePlannerWindow(events, ['one', 'two'], busy, now).model.byAgent.one.hourlyRate, null);
+});
+test('an unchanged action shortlist skips redundant strategic inference while new evidence can replan', () => {
+  const options = ['search_building', 'patrol'];
+  const key = modelDecisionKey(options, 'Bandage dressing');
+  const attempt = { key, retryAt: 60000 };
+  assert.equal(shouldConsultModel(options, null, key, 100), true);
+  assert.equal(shouldConsultModel(options, attempt, key, 150), false);
+  assert.equal(shouldConsultModel(options, attempt, key, 60000), true);
+  assert.equal(shouldConsultModel(options, attempt, modelDecisionKey(options, 'Fresh water'), 150), true);
+  assert.equal(shouldConsultModel(['patrol'], null, key, 100), false);
+});
+
+test('a builder with more skill and loyalty returns to committed projects more frequently', () => {
+  const builder = { ratings: { build: 5 }, traits: { loyalty: 90 } };
+  const opportunist = { ratings: { build: 2 }, traits: { loyalty: 35 } };
+  assert.equal(projectWorkInterval(builder), 39000);
+  assert.equal(projectWorkInterval(opportunist), 106000);
+});
+test('changes to supply needs carry forward location-specific access failures', () => {
+  const previous = {
+    objective: 'Nail,WoodenPlank', site: null, failures: { '100:200': { count: 2, at: 9 } },
+    checked: [{ key: '100:200', kind: 'area', outcome: 'blocked', until: 1000 },
+      { key: '300:400', kind: 'area', outcome: 'surveyed', until: 1000 }],
+  };
+  const next = materialExpedition(previous, ['Nail']);
+  assert.equal(next.objective, 'Nail');
+  assert.deepEqual(next.checked.map(entry => entry.key), ['100:200']);
+  assert.equal(next.failures['100:200'].count, 2);
+});

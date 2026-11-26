@@ -1,0 +1,72 @@
+{
+  "resourceCapabilities": ["nativeResourceBox", "nativeMaterialHandoff", "nativeCarriedSaw"],
+  "profiles": [
+    {
+      "role": "scout",
+      "priority": "Stay alive, favor warm clothing and light weapons, then scout.",
+      "storageWeight": 0.15,
+      "supplies": [
+        "BandageDressing",
+        "SodaCan_Pipsi"
+      ],
+      "preferences": [
+        "gather_supply",
+        "gather_clothing",
+        "gather_weapon",
+        "gather_mission_supply",
+        "gather_ammo"
+      ]
+    },
+    {
+      "role": "forager",
+      "priority": "Bring food and medical supplies back to your shelter.",
+      "storageWeight": 0.35,
+      "supplies": [
+        "Apple",
+        "Pear",
+        "Plum",
+        "BandageDressing"
+      ],
+      "preferences": [
+        "gather_mission_supply",
+        "gather_supply",
+        "gather_clothing",
+        "gather_weapon",
+        "gather_ammo"
+      ]
+    },
+    {
+      "role": "guard",
+      "priority": "Carry a weapon and ammunition, then patrol your home area. Avoid fights you can walk away from.",
+      "storageWeight": 0.25,
+      "supplies": [
+        "BandageDressing"
+      ],
+      "preferences": [
+        "gather_weapon",
+        "gather_ammo",
+        "gather_clothing",
+        "gather_supply",
+        "gather_mission_supply"
+      ]
+    },
+    {
+      "role": "builder",
+      "priority": "Carry construction supplies back home and keep food and warm clothing available.",
+      "storageWeight": 0.55,
+      "supplies": [
+        "Nail",
+        "Rope",
+        "Hammer",
+        "Paper"
+      ],
+      "preferences": [
+        "gather_mission_supply",
+        "gather_clothing",
+        "gather_supply",
+        "gather_weapon",
+        "gather_ammo"
+      ]
+    }
+  ]
+}

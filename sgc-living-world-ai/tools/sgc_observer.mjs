@@ -1,0 +1,148 @@
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { agentProfile } from './sgc_agent_profiles.mjs';
+import { nextSettlementMaterials, settlementOverview } from './sgc_settlements.mjs';
+
+const directory = new URL('../../profiles/IsuSurvivor/', import.meta.url);
+const page = await readFile(new URL('./sgc_observer.html', import.meta.url));
+const histories = new Map();
+const tracks = new Map();
+let agents = [];
+let projects = [];
+let sampledAt = 0;
+let metrics = null;
+const rosterSize = Number(process.env.SGC_OBSERVER_TARGET ?? 30);
+const costFile = await readFile(new URL('../../profiles/BS_BaseBuilding/bs_config.json', import.meta.url), 'utf8')
+  .then(raw => JSON.parse(raw.replace(/^\uFEFF/, ''))).catch(() => null);
+const costs = { blueprint: [{ ClassName: 'Paper', Amount: 1 }] };
+for (const [stage, classname] of Object.entries({ headquarters: 'BSBB_HQ_T1', frames: 'BSBB_FOUND4_FR', floors: 'BSBB_FOUND4_T1' })) {
+  costs[stage] = costFile?.CostOverrides?.find(item => item.ClassName === classname)?.Materials ?? [];
+}
+
+async function sample() {
+  const names = (await readdir(directory)).filter(name => {
+    if (/^state_(viktor|birgit|hanna)\.json$/.test(name)) return true;
+    const slot = /^state_sgcworld(\d{2})\.json$/.exec(name);
+    return slot && Number(slot[1]) >= 1 && Number(slot[1]) <= rosterSize - 3;
+  });
+  const now = Date.now();
+  const snapshots = await Promise.all(names.map(async filename => {
+    const path = new URL(filename, directory);
+    try {
+      const [file, metadata] = await Promise.all([readFile(path, 'utf8'), stat(path)]);
+      const { npc, command, seq, inventory } = JSON.parse(file.replace(/^\uFEFF/, ''));
+      if (!npc?.name) return null;
+      const slot = filename.slice(6, -5);
+      const optional = prefix => readFile(new URL(prefix + slot + '.json', directory), 'utf8')
+        .then(raw => JSON.parse(raw.replace(/^\uFEFF/, ''))).catch(() => null);
+      const [decision, memory, grudges] = await Promise.all([
+        optional('sgc_decision_'), optional('sgc_world_memory_'), optional('sgc_grudges_'),
+      ]);
+      const fresh = now - metadata.mtimeMs < 15000;
+      const live = fresh && Boolean(npc.alive && npc.spawned);
+      const position = [npc.pos_x, npc.pos_z].every(Number.isFinite) ? { x: npc.pos_x, z: npc.pos_z } : null;
+      const history = histories.get(slot) ?? [];
+      const track = tracks.get(slot) ?? [];
+      if (fresh && command?.id && command.status) {
+        const key = command.id + ':' + command.status;
+        if (history[0]?.key !== key) {
+          history.unshift({ key, at: now, action: command.action, status: command.status, detail: command.detail });
+          history.splice(24);
+        }
+      }
+      if (live && position && track.at(-1)?.seq !== seq) {
+        const last = track.at(-1);
+        if (last && (seq < last.seq || Math.hypot(last.x - position.x, last.z - position.z) > 300)) track.length = 0;
+        track.push({ ...position, seq });
+        track.splice(0, Math.max(0, track.length - 90));
+      }
+      histories.set(slot, history);
+      tracks.set(slot, track);
+      return {
+        slot, name: npc.name, team: npc.sgc_team, faction: npc.sgc_faction, live, fresh, position, seq,
+        health: npc.health, energy: npc.energy, hydration: npc.water, profile: agentProfile(slot),
+        decision: decision?.id === command?.id ? decision : null,
+        memory: memory?.recent?.slice(-6) ?? [], headquarters: memory?.headquarters ?? null,
+        goalPlan: memory?.goalPlan ?? null,
+        navigationAvoidance: [
+          ...(memory?.constructionSearch?.checked ?? [])
+            .filter(point => point.until > now && ['blocked', 'unreachable_for_expedition'].includes(point.outcome)),
+          ...(memory?.waypointAvoidance ?? []).filter(point => point.until > now)
+            .map(point => ({ ...point, key: Math.round(point.x) + ':' + Math.round(point.z), outcome: 'blocked' })),
+        ],
+        inventory: (inventory ?? []).map(({ classname, quantity, health, worn, in_hands }) => ({
+          classname, quantity, health, worn, in_hands,
+        })),
+        rememberedEnemies: (grudges?.Attackers ?? []).map(key => key.startsWith('ai:') ? key.slice(3) : 'Spelare'),
+        bleeding: Boolean(npc.bleeding), fighting: Boolean(npc.fighting), command, history, track,
+      };
+    } catch {
+      return null;
+    }
+  }));
+  agents = snapshots.filter(Boolean).sort((a, b) => Number(b.live) - Number(a.live) || a.name.localeCompare(b.name));
+  projects = await Promise.all(settlementOverview(agents, costs).map(async project => {
+    const readLedger = prefix => readFile(new URL(prefix + project.team + '.json', directory), 'utf8')
+      .then(JSON.parse).catch(() => null);
+    const [ledger, construction] = await Promise.all([readLedger('sgc_reservations_'), readLedger('sgc_construction_')]);
+    const confirmedConstruction = construction?.version === 1 && Array.isArray(construction.completed) ? construction.completed : [];
+    const pendingHandoff = construction?.version === 1 ? construction.pendingHandoff : null;
+    const candidate = construction?.version === 1 ? construction.builderAssignment : null;
+    const members = agents.filter(agent => agent.team === project.team);
+    const nextBuild = nextSettlementMaterials({ completed: confirmedConstruction }, members, costs);
+    const builderAssignment = candidate?.expiresAt > now && candidate.stage === nextBuild?.stage
+      && members.some(member => member.slot === candidate.slot && member.live && !member.bleeding && !member.fighting)
+      ? candidate : null;
+    return { ...project, reservations: ledger?.version === 1 && Array.isArray(ledger.reservations)
+      ? ledger.reservations.filter(claim => claim.expiresAt > now) : [],
+      confirmedConstruction,
+      placement: construction?.version === 1 ? construction.pendingPlacement ?? null : null,
+      siteAttempts: construction?.version === 1 ? construction.siteAttempt ?? 0 : 0,
+      handoff: pendingHandoff ? { ...pendingHandoff.offer, verification: pendingHandoff.verification ?? 'pending' } : null,
+      confirmedHandoffs: construction?.version === 1 && Array.isArray(construction.handoffs) ? construction.handoffs : [],
+      handoffFailures: construction?.version === 1 ? (construction.handoffFailures ?? []).slice(-3) : [],
+      builderAssignment,
+      nextBuild,
+    };
+  }));
+  const telemetry = await readFile(new URL('sgc_planner_metrics.json', directory), 'utf8').then(JSON.parse).catch(() => null);
+  metrics = telemetry?.sampledAt > now - 90000 ? telemetry : null;
+  sampledAt = now;
+}
+
+async function poll() {
+  try { await sample(); } catch (error) { console.error(error.message); }
+  setTimeout(poll, 1800);
+}
+
+const host = '127.0.0.1';
+const port = 8790;
+const server = createServer((request, response) => {
+  if (request.method !== 'GET' || request.headers.host !== host + ':' + port) {
+    response.writeHead(403).end();
+    return;
+  }
+  if (request.url === '/') {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(page);
+  } else if (request.url === '/api/agents') {
+    response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    const live = agents.filter(agent => agent.live);
+    const population = {
+      active: live.length,
+      deceased: agents.filter(agent => agent.fresh && agent.command && !agent.live && agent.health === 0).length,
+      factions: [...new Set(live.map(agent => agent.faction).filter(Boolean))],
+      settlements: projects.filter(project => project.confirmedConstruction.some(step => step.kind === 'headquarters')).length,
+      clans: projects.filter(project => project.members.some(member => member.live)).length,
+      expeditions: live.filter(agent => agent.goalPlan?.status === 'active').length,
+      activities: Object.groupBy(live, agent => agent.command?.action || 'idle'),
+    };
+    population.activities = Object.fromEntries(Object.entries(population.activities).map(([action, members]) => [action, members.length]));
+    response.end(JSON.stringify({ sampledAt, population, agents, projects, metrics }));
+  } else {
+    response.writeHead(404).end();
+  }
+});
+server.listen(port, host, () => {
+  console.log('SGC Agent Observer: http://' + host + ':' + port + '/');
+  void poll();
+});

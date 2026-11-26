@@ -1,0 +1,245 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialHandoffOffers, nextSettlementMaterials, reconcileMaterialHandoff,
+  reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
+  reserveMaterialHandoff, settlementOverview, settleConstructionStep, verifyMaterialHandoff } from './sgc_settlements.mjs';
+
+test('project view distinguishes missing material reports from registered construction', () => {
+  const team = 'sgc-squad-1';
+  const agents = [
+    { slot: 'one', team, goalPlan: { projectId: team + ':settlement', stage: 'blueprint', missing: ['Paper'] } },
+    { slot: 'two', team, goalPlan: { projectId: 'other:settlement', missing: ['Nail'] } },
+  ];
+  const [project] = settlementOverview(agents);
+  assert.equal(project.headquarters, null);
+  assert.deepEqual(project.outstandingMaterialTypes, ['Paper']);
+  assert.equal(project.members.length, 2);
+  agents[0].headquarters = { x: 100, z: 200 };
+  agents[1].headquarters = { x: 900, z: 800 };
+  assert.equal(settlementOverview(agents)[0].hasConflictingHeadquartersReports, true);
+  assert.equal(settlementOverview(agents)[0].headquarters, null);
+});
+
+test('a clan with enough aggregate material still shows shortages on the builder carrying the blueprint', () => {
+  const inventory = (classname, quantity) => ({ classname, quantity, health: 100 });
+  const builder = { slot: 'builder', live: true, inventory: [
+    inventory('BSBB_Blueprint', 0), inventory('Nail', 12),
+  ] };
+  const runner = { slot: 'runner', live: true, inventory: [inventory('Nail', 8), inventory('WoodenPlank', 10)] };
+  const state = nextSettlementMaterials({ completed: [] }, [builder, runner],
+    { headquarters: [{ ClassName: 'Nail', Amount: 20 }, { ClassName: 'WoodenPlank', Amount: 10 }] });
+  assert.equal(state.stage, 'headquarters');
+  assert.equal(state.closestToReady, 'builder');
+  assert.deepEqual(state.deficits, { Nail: 8, WoodenPlank: 10 });
+});
+
+test('handoff verification requires an exact receipt and matching inventory movement on both agents', () => {
+  const offer = { from: 'donor', to: 'builder', resource: 'Nail', quantity: 4 };
+  const snapshot = (slot, seq, quantity) => ({ slot, seq, live: true, inventory: [{ classname: 'Nail', quantity }] });
+  const before = { sender: snapshot('donor', 10, 4), recipient: snapshot('builder', 10, 3) };
+  const after = { sender: { ...snapshot('donor', 11, 0),
+    command: { id: 'transfer', action: 'sgc_transfer_clan_material', status: 'done' } },
+  recipient: snapshot('builder', 11, 7) };
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, after), 'confirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'old', before, after), 'unconfirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after, recipient: snapshot('builder', 11, 3) }), 'unconfirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after, recipient: snapshot('builder', 10, 7) }), 'unconfirmed');
+});
+
+test('handoff offers cover a real deficit with one whole usable stack and preserve donor needs', () => {
+  const recipient = { slot: 'builder', team: 'sgc-squad-1', live: true, position: { x: 100, z: 100 } };
+  const donor = { ...recipient, slot: 'helper', position: { x: 101, z: 100 },
+    profile: { traits: { loyalty: 85, greed: 20, independence: 20 } },
+    inventory: [{ classname: 'Nail', quantity: 4, health: 50 }] };
+  assert.deepEqual(materialHandoffOffers(recipient, [donor], { Nail: 5 }), [
+    { from: 'helper', to: 'builder', resource: 'Nail', quantity: 4 },
+  ]);
+  assert.deepEqual(materialHandoffOffers(recipient, [donor], { Nail: 3 }), [
+    { from: 'helper', to: 'builder', resource: 'Nail', quantity: 4 },
+  ]);
+  assert.deepEqual(materialHandoffOffers(recipient, [donor], { Nail: 0 }), []);
+  assert.deepEqual(materialHandoffOffers(recipient, [{ ...donor, materialReserve: { Nail: 1 } }], { Nail: 5 }), []);
+  assert.deepEqual(materialHandoffOffers(recipient, [{ ...donor, goalPlan: { missing: ['Nail'] } }], { Nail: 5 }), []);
+  assert.deepEqual(materialHandoffOffers(recipient, [{ ...donor, team: 'sgc-squad-2' }], { Nail: 5 }), []);
+  assert.deepEqual(materialHandoffOffers(recipient, [{ ...donor, profile: {
+    traits: { loyalty: 20, greed: 90, independence: 80 },
+  } }], { Nail: 5 }), []);
+});
+
+test('a durable handoff verifies both inventories after reload and holds uncertain transfers', () => {
+  const offer = { from: 'one', to: 'two', resource: 'Paper', quantity: 1 };
+  const members = ['one', 'two'];
+  const paper = { classname: 'Paper', quantity: 0, health: 50 };
+  const start = (slot, inventory) => ({ slot, live: true, inventory, seq: 10 });
+  const before = { sender: start('one', [paper]), recipient: start('two', []) };
+  const request = { id: 'transfer', offer, before };
+  const saved = JSON.parse(JSON.stringify(reserveMaterialHandoff({ members }, request)));
+  assert.equal(reserveMaterialHandoff(saved, { ...request, id: 'other' }), saved);
+  const after = {
+    sender: { ...before.sender, inventory: [], seq: 11,
+      command: { id: request.id, action: 'sgc_transfer_clan_material', status: 'done' } },
+    recipient: { ...before.recipient, inventory: [paper], seq: 12 },
+  };
+  const late = reconcileMaterialHandoff(saved, { ...after, recipient: before.recipient }, 1);
+  assert.equal(late.pendingHandoff.verification, 'required');
+  assert.equal(late.handoffs, undefined);
+  const complete = reconcileMaterialHandoff(late, after, 2);
+  assert.equal(complete.pendingHandoff, null);
+  assert.deepEqual(complete.handoffs.map(({ resource, quantity }) => [resource, quantity]), [['Paper', 1]]);
+  const refused = reconcileMaterialHandoff(saved, { ...before, sender: { ...before.sender,
+    command: { id: request.id, action: 'sgc_transfer_clan_material', status: 'failed', detail: 'No cargo space' },
+  } }, 300);
+  assert.equal(refused.pendingHandoff, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(refused)).handoffFailures, [
+    { from: 'one', to: 'two', resource: 'Paper',
+      id: 'transfer', at: 300, retryAt: 120300, detail: 'No cargo space' },
+  ]);
+});
+
+test('clan offers honor willingness and reassign an injured worker without overriding an eligible incumbent', () => {
+  const position = { x: 100, z: 200 };
+  const member = (slot, build, loyalty) => ({ slot, live: true, position,
+    profile: { ratings: { build }, traits: { loyalty, ambition: 50, independence: 50, caution: 70 } } });
+  const builder = member('builder', 5, 90);
+  const assistant = member('assistant', 3, 80);
+  const loner = member('loner', 5, 10);
+  const members = [builder, assistant, loner];
+  const task = { kind: 'build', position, danger: 20, eligibleSlots: members.map(item => item.slot) };
+  const first = chooseSettlementWorker(members, task, null, 100);
+  assert.equal(first.slot, 'builder');
+  assert.equal(chooseSettlementWorker(members, task, first, 110), first);
+  builder.bleeding = true;
+  assert.equal(chooseSettlementWorker(members, task, first, 120).slot, 'assistant');
+  assistant.declinedUntil = 500;
+  assert.equal(chooseSettlementWorker(members, task, first, 130), null);
+});
+
+test('a restored claim is held during movement and released only by terminal receipt, death, or expiry', () => {
+  const claims = [{ slot: 'one', resource: 'Nail', commandId: 'pickup1', expiresAt: 100 }];
+  const state = (id, status, alive = 1) => ({ npc: { alive }, command: { id, status } });
+  assert.deepEqual(reconcileMaterialReservations(claims, 'one', state('old', 'done'), 25), claims);
+  assert.deepEqual(reconcileMaterialReservations(claims, 'one', state('pickup1', 'running'), 25), claims);
+  assert.deepEqual(reconcileMaterialReservations(claims, 'one', state('pickup1', 'failed'), 25), []);
+  assert.deepEqual(reconcileMaterialReservations(claims, 'one', state('pickup1', 'running', 0), 25), []);
+  assert.deepEqual(reconcileMaterialReservations(claims, 'one', null, 100), []);
+});
+
+test('an active builder assignment survives a restart and can be reassigned after injury', () => {
+  const position = { x: 100, z: 200 };
+  const worker = (slot, build, loyalty, independence = 15) => ({
+    slot, live: true, position, profile: {
+      ratings: { build }, traits: { loyalty, independence, ambition: 60, caution: 60 },
+    },
+  });
+  const builder = worker('builder', 5, 85);
+  const assistant = worker('assistant', 3, 74);
+  const independent = worker('independent', 5, 0, 100);
+  const outsiders = worker('outsider', 5, 100);
+  const members = [builder, assistant, independent, outsiders];
+  const project = { members: ['builder', 'assistant', 'independent'], completed: [] };
+  const assign = (current, time) => assignSettlementBuilder(current, members, 'headquarters', position, time);
+  const restored = JSON.parse(JSON.stringify(assign(project, 100)));
+  assert.equal(restored.builderAssignment.slot, 'builder');
+  assert.equal(assign(restored, 150), restored);
+  builder.bleeding = true;
+  const replacement = assign(restored, 200);
+  assert.equal(replacement.builderAssignment.slot, 'assistant');
+  assert.equal(replacement.builderAssignment.selectedAt, 200);
+  assert.deepEqual(replacement.completed, []);
+  const pending = { ...restored, pendingPlacement: { id: 'native-operation' } };
+  assert.equal(assign(pending, 200), pending);
+  assistant.live = false;
+  assert.equal(assign(replacement, 250).builderAssignment, null);
+});
+
+test('reservations survive serialization, prevent duplicate demand, and become available after expiry', () => {
+  const project = { members: ['one', 'two'], missing: { Nail: 20 } };
+  let plan = reserveMaterial(project, { slot: 'one', resource: 'Nail', quantity: 15, expiresAt: 50 }, 10);
+  plan = reserveMaterial(JSON.parse(JSON.stringify(plan)), { slot: 'two', resource: 'Nail', quantity: 15, expiresAt: 90 }, 20);
+  assert.deepEqual(plan.reservations.map(item => item.quantity), [15, 5]);
+  const renewed = reserveMaterial(plan, { slot: 'one', resource: 'Nail', quantity: 20, expiresAt: 100 }, 55);
+  assert.deepEqual(renewed.reservations.map(item => item.quantity), [5, 15]);
+  assert.equal(project.missing.Nail, 20);
+});
+
+test('different clan members can advance a restored shared build only with matching receipts', () => {
+  const project = { members: ['one', 'two'], completed: [] };
+  const details = kind => ({
+    headquarters: { action: 'sgc_place_bs_hq', detail: 'Already placed native BSBB_HQ_T1' },
+    frame: { action: 'sgc_place_bs_foundation', detail: 'Already placed native BSBB_FOUND4_FR' },
+    floor: { action: 'sgc_finish_bs_floor', detail: 'Native BS floor upgrade completed' },
+  })[kind];
+  const record = (ledger, id, slot, kind, x, status = 'done') => recordConstructionReceipt(ledger,
+    { id, slot, step: { kind, x, z: 200 } }, { id, status, ...details(kind) }, 1000);
+  assert.equal(record(project, 'floor-first', 'one', 'floor', 104), project);
+  assert.equal(record(project, 'failed', 'one', 'headquarters', 100, 'failed'), project);
+  const saved = JSON.parse(JSON.stringify(record(project, 'hq', 'one', 'headquarters', 100)));
+  assert.equal(record(saved, 'foreign', 'outside', 'frame', 104), saved);
+  const framed = record(saved, 'frame', 'two', 'frame', 104);
+  assert.equal(record(framed, 'frame-again', 'one', 'frame', 104), framed);
+  const floored = record(framed, 'floor', 'one', 'floor', 104);
+  assert.deepEqual(floored.completed.map(entry => [entry.kind, entry.slot]), [
+    ['headquarters', 'one'], ['frame', 'two'], ['floor', 'one'],
+  ]);
+  assert.equal(record(floored, 'floor', 'one', 'floor', 104), floored);
+  assert.deepEqual(constructionProgress(JSON.parse(JSON.stringify(floored))).frames.map(step => step.slot), ['two']);
+});
+
+test('a territory match or misplaced native object cannot advance a settlement', () => {
+  const project = { members: ['one'], completed: [] };
+  const pending = { id: 'hq', slot: 'one', step: { kind: 'headquarters', x: 100, z: 200 } };
+  const receipt = { id: pending.id, action: 'sgc_place_bs_hq', status: 'done' };
+  for (const detail of ['Existing native clan territory covers this site', 'Placed native BSBB_HQ_T1 at <101, 10, 200>',
+    'Placed native BSBB_FOUND4_FR at <100, 10, 200>', 'Placed native BSBB_HQ_T1 at invalid']) {
+    assert.equal(recordConstructionReceipt(project, pending, { ...receipt, detail }, 1), project);
+  }
+  assert.equal(recordConstructionReceipt(project, pending, { ...receipt, action: 'move_to',
+    detail: 'Placed native BSBB_HQ_T1 at <100, 10, 200>' }, 1), project);
+  assert.equal(recordConstructionReceipt(project, pending, { ...receipt,
+    detail: 'Placed native BSBB_HQ_T1 at <100.100000, 10.000000, 200.000000>' }, 1).completed.length, 1);
+});
+
+test('a restored project serializes simultaneous construction and holds uncertain mutations for verification', () => {
+  const project = { members: ['one', 'two'], completed: [] };
+  const site = { kind: 'headquarters', x: 100, z: 200 };
+  const request = { id: 'first', slot: 'one', step: site };
+  const restored = JSON.parse(JSON.stringify(reserveConstructionStep(project, request)));
+  const other = { id: 'second', slot: 'two', step: site };
+  assert.equal(reserveConstructionStep(restored, other), restored);
+  assert.equal(settleConstructionStep(restored, { id: 'other', status: 'failed' }, 1), restored);
+  const ambiguous = settleConstructionStep(restored, { id: 'first', status: 'failed',
+    detail: 'BS reported a position outside the planned grid' }, 1);
+  assert.equal(ambiguous.pendingPlacement.verification, 'required');
+  assert.equal(reserveConstructionStep(ambiguous, other), ambiguous);
+  const denied = settleConstructionStep(restored, { id: 'first', status: 'failed', detail: 'Clan headquarters site is obstructed' }, 1);
+  assert.equal(reserveConstructionStep(denied, other).pendingPlacement.slot, 'two');
+  const confirmed = settleConstructionStep(restored, { id: 'first', status: 'done', action: 'sgc_place_bs_hq',
+    detail: 'Placed native BSBB_HQ_T1 at <100, 10, 200>' }, 1);
+  assert.equal(confirmed.pendingPlacement, null);
+  assert.equal(confirmed.completed[0].slot, 'one');
+  assert.equal(reserveConstructionStep(confirmed, other), confirmed);
+});
+
+test('a staged headquarters credits the exact native material bill once and holds missing evidence', () => {
+  const project = { members: ['one', 'two'], completed: [] };
+  const pending = { id: 'hq-cost', slot: 'two', step: { kind: 'headquarters', x: 100, z: 200 },
+    expectedMaterials: [{ ClassName: 'MetalPlate', Amount: 4 }, { ClassName: 'Nail', Amount: 20 }] };
+  const restored = JSON.parse(JSON.stringify(reserveConstructionStep(project, pending)));
+  const receipt = { id: pending.id, action: 'sgc_place_bs_hq', status: 'done',
+    detail: 'Placed native BSBB_HQ_T1 at <100, 10, 200>' };
+  const plates = { classname: 'MetalPlate', quantity: 4, ground_quantity: 4 };
+  const nails = { classname: 'Nail', quantity: 20, ground_quantity: 0 };
+  for (const materials_used of [undefined, [], [plates], [plates, { ...nails, quantity: 19 }], [plates, plates],
+    [{ ...plates, ground_quantity: 5 }, nails]]) {
+    const held = settleConstructionStep(restored, { ...receipt, materials_used }, 1000);
+    assert.equal(held.pendingPlacement.verification, 'required');
+    assert.equal(held.completed.length, 0);
+  }
+  const confirmed = settleConstructionStep(restored, { ...receipt, materials_used: [plates, nails] }, 2000);
+  assert.equal(confirmed.pendingPlacement, null);
+  assert.deepEqual(confirmed.completed[0].materialsUsed, [
+    { classname: 'MetalPlate', quantity: 4, fromGround: 4 },
+    { classname: 'Nail', quantity: 20, fromGround: 0 },
+  ]);
+  assert.equal(settleConstructionStep(confirmed, receipt, 3000), confirmed);
+});

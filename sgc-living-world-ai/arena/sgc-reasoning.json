@@ -1,0 +1,27 @@
+{
+    "version":  1,
+    "mode":  "local",
+    "coordinatorPort":  8792,
+    "concurrency":  2,
+    "queueLimit":  6,
+    "queueWaitMs":  2500,
+    "requestsPerMinute":  24,
+    "healthIntervalMs":  15000,
+    "failureThreshold":  2,
+    "cooldownMs":  30000,
+    "maxContextBytes":  4800,
+    "maxOutputTokens":  64,
+    "routineBackend":  "fallback",
+    "primary":  {
+                    "url":  "http://127.0.0.1:8088",
+                    "model":  "sgc-qwen3-8b",
+                    "timeoutMs":  3200,
+                    "concurrency":  2
+                },
+    "fallback":  {
+                     "url":  "http://127.0.0.1:8080",
+                     "model":  "sgc-local",
+                     "timeoutMs":  2000,
+                     "concurrency":  1
+                 }
+}

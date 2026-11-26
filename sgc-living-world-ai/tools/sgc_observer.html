@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="sv">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SGC Agentöversikt</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #101715; color: #ecf3eb; font: 16px system-ui, sans-serif }
+  main { max-width: 1450px; margin: auto; padding: 24px }
+  h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.4rem) }
+  header, .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(275px, 340px); gap: 18px; margin-top: 22px }
+  section, aside { background: #17231e; border: 1px solid #3b5146; border-radius: 12px; padding: 16px; min-width: 0 }
+  select, button { color: inherit; background: #24372c; padding: 9px 12px; border: 1px solid #577365; border-radius: 6px; font: inherit }
+  canvas { width: 100%; height: clamp(340px, 64vh, 660px); display: block; margin-top: 12px; background: #101b17; cursor: crosshair; border-radius: 8px }
+  .dim, small { color: #a8baae }
+  ol { padding: 0; list-style: none; max-height: 53vh; overflow: auto }
+  li { padding: 10px 0; border-top: 1px solid #3b5146; overflow-wrap: anywhere }
+  li div { margin-top: 4px }
+  #profile { margin-bottom: 18px }
+  #profile h3 { margin-bottom: 4px }
+  #survival { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 10px; align-items: center }
+  #survival meter { width: 100%; accent-color: #86d9ac }
+  #skills { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; padding: 0; list-style: none }
+  #skills li { padding: 3px 0; font-size: 0.85rem }
+  @media (max-width: 760px) { .layout { grid-template-columns: 1fr } }
+</style>
+<main>
+  <header><h1>SGC Agentöversikt</h1><span id="connection" role="status">Ansluter…</span></header>
+  <div class="layout">
+    <section aria-label="Agentkarta">
+      <div class="toolbar">
+        <label>Agent <select id="picker"><option value="">Alla agenter</option></select></label>
+        <button id="follow" type="button" aria-pressed="false">Följ på kartan</button>
+      </div>
+      <canvas id="map" aria-label="Klickbar koordinatkarta över agenter på Deer Isle"></canvas>
+      <p class="dim">Deer Isle · koordinatnät i meter · klicka på en punkt för att välja agent</p>
+      <p id="world-summary"></p>
+      <p id="metrics" class="dim"></p>
+    </section>
+    <aside>
+      <h2 id="name">Välj en agent</h2>
+      <p id="status" class="dim">Välj på kartan eller i listan.</p>
+      <div id="profile" hidden>
+        <div id="survival"></div>
+        <h3>Långsiktigt mål</h3><div id="ambition"></div>
+        <h3>Aktuellt mål</h3><div id="objective"></div>
+        <h3>Beslutsgrund</h3><div id="rationale"></div>
+        <details><summary>Byggplan och vägval</summary><p id="plan"></p><ul id="avoidance"></ul></details>
+        <details id="clan-project"><summary>Klanens byggprojekt</summary><ul id="project-details"></ul></details>
+        <details><summary>Inventarium</summary><ul id="inventory"></ul></details>
+        <h3>Färdigheter</h3><ul id="skills"></ul>
+        <details><summary>Personlighet och minne</summary><p id="traits"></p><p id="memory"></p></details>
+      </div>
+      <h3>Senaste handlingar</h3>
+      <ol id="activity"></ol>
+    </aside>
+  </div>
+</main>
+<script type="module">
+  const elements = Object.fromEntries(['picker', 'follow', 'map', 'connection', 'name', 'status', 'activity',
+    'profile', 'survival', 'ambition', 'objective', 'rationale', 'skills', 'traits', 'memory', 'plan', 'avoidance', 'inventory',
+    'world-summary', 'metrics', 'clan-project', 'project-details']
+    .map(id => [id, document.getElementById(id)]));
+  const canvas = elements.map;
+  const context = canvas.getContext('2d');
+  const clock = new Intl.DateTimeFormat('sv-SE', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  let agents = [];
+  let projects = [];
+  let following = false;
+  let markers = [];
+  const labels = { pvp: 'PvP', iq: 'IQ', build: 'Bygg', strategy: 'Strategi', explore: 'Utforskning',
+    modded: 'Moddar', survival: 'Överlevnad', stealth: 'Smygande', social: 'Socialt',
+    trading: 'Handel', medical: 'Medicin', crafting: 'Hantverk' };
+
+  function renderProfile(agent) {
+    elements.profile.hidden = !agent?.profile;
+    if (!agent?.profile) return;
+    const profile = agent.profile;
+    const decision = agent.decision;
+    elements.ambition.textContent = profile.ambition;
+    elements.objective.textContent = (decision?.goal ?? agent.command?.action ?? 'Väntar på data').replaceAll('_', ' ');
+    elements.rationale.textContent = [
+      decision?.rationale ?? 'Ingen beslutsgrund registrerad för kommandot.',
+      decision?.reasoning?.model,
+      decision?.reasoning?.reason?.replaceAll('_', ' '),
+    ].filter(Boolean).join(' · ');
+    const plan = agent.goalPlan;
+    elements.plan.textContent = plan ? [
+      plan.projectId, plan.stage, plan.status, plan.reason,
+      plan.missing?.length ? 'Saknas · ' + plan.missing.join(', ') : null,
+      plan.completed?.length ? 'Klart · ' + plan.completed.join(', ') : null,
+      plan.remaining?.length ? 'Återstår · ' + plan.remaining.join(', ') : null,
+    ].filter(Boolean).join(' · ') : 'Ingen sparad byggplan.';
+    const row = description => {
+      const item = document.createElement('li');
+      item.textContent = description;
+      return item;
+    };
+    elements.avoidance.replaceChildren(...(agent.navigationAvoidance ?? []).map(point =>
+      row(point.key + ' · ' + point.outcome + ' · till ' + clock.format(point.until))));
+    elements.inventory.replaceChildren(...(agent.inventory ?? []).map(item => row(
+      [item.classname, Number.isFinite(item.quantity) ? '×' + Math.round(item.quantity) : null,
+       item.in_hands ? 'i händerna' : item.worn ? 'bärs' : null].filter(Boolean).join(' · '))));
+    const project = projects.find(item => item.team === agent.team);
+    elements['clan-project'].hidden = !project;
+    if (project) {
+      const headquarters = project.confirmedConstruction.find(step => step.kind === 'headquarters');
+      const held = Object.entries(project.memberMaterials).map(([item, quantity]) => item + ' ×' + quantity);
+      const readiness = project.nextBuild;
+      const deficits = Object.entries(readiness?.deficits ?? {}).filter(([, amount]) => amount > 0)
+        .map(([item, amount]) => item + ' ×' + amount);
+      const materialReceipts = project.confirmedConstruction.filter(step => step.materialsUsed?.length).slice(-3);
+      elements['project-details'].replaceChildren(
+        row(project.members.map(member => member.name + (member.live ? '' : ' (ej aktiv)')).join(', ')),
+        row(headquarters ? 'Högkvarter vid ' + Math.round(headquarters.x) + ' / ' + Math.round(headquarters.z)
+          : 'Inget bekräftat högkvarter'),
+        row('Bekräftade byggdelar · ' + project.confirmedConstruction.length),
+        ...materialReceipts.map(step => row('Förbrukat vid bygget · ' + step.materialsUsed.map(item =>
+          item.classname + ' ×' + item.quantity + (item.fromGround ? ' (' + item.fromGround + ' från marken)' : ''))
+          .join(', '))),
+        row('Material hos aktiva medlemmar · ' + (held.join(', ') || 'inga observerade')),
+        row('Saknas enligt agenternas planer · ' + (project.outstandingMaterialTypes.join(', ') || 'inget rapporterat')),
+        ...(readiness?.closestToReady ? [row('Material som saknas hos ' + readiness.closestToReady + ' · ' + (deficits.join(', ') || 'inga'))] : []),
+        row('Aktiva reservationer · ' + (project.reservations.map(claim => claim.resource + ' (' + claim.slot + ')').join(', ') || 'inga')),
+        ...(project.builderAssignment ? [row('Byggansvarig · ' +
+          (project.members.find(member => member.slot === project.builderAssignment.slot)?.name ?? project.builderAssignment.slot))] : []),
+        ...(project.placement ? [row(project.placement.verification === 'required'
+          ? 'Placering kräver verifiering · ' + project.placement.detail
+          : 'Tilldelad placering · ' + project.placement.slot)] : []),
+        ...(project.confirmedHandoffs ?? []).slice(-3).map(handoff =>
+          row('Levererat · ' + handoff.resource + ' ×' + handoff.quantity + ' till ' + handoff.to)),
+        ...(project.handoffFailures ?? []).map(failure =>
+          row('Överlämning misslyckades · ' + failure.resource + ' · ' + failure.detail)),
+      );
+    }
+    elements.traits.textContent = Object.entries(profile.traits).map(([name, value]) => name + ' ' + value).join(' · ');
+    elements.memory.textContent = [
+      ...agent.memory.slice(-3).map(entry => entry.detail || entry.goal),
+      ...agent.rememberedEnemies.map(enemy => 'Minns angripare · ' + enemy),
+    ].join(' · ') || 'Inga registrerade minnen.';
+    elements.skills.replaceChildren(...Object.entries(profile.ratings).map(([key, rating]) => {
+      const row = document.createElement('li');
+      row.textContent = labels[key] + ' ' + rating + '/5';
+      return row;
+    }));
+    elements.survival.replaceChildren(...[['Hälsa', agent.health, 100], ['Energi', agent.energy, 5000],
+      ['Vätska', agent.hydration, 5000]].flatMap(([name, value, max]) => {
+      if (!Number.isFinite(value)) return [];
+      const label = document.createElement('span');
+      label.textContent = name;
+      const meter = document.createElement('meter');
+      meter.max = max;
+      meter.value = Math.min(max, Math.max(0, value));
+      meter.setAttribute('aria-label', name);
+      const number = document.createElement('span');
+      number.textContent = Math.round(meter.value * 100 / max) + '%';
+      return [label, meter, number];
+    }));
+  }
+
+  function draw() {
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const density = window.devicePixelRatio || 1;
+    canvas.width = width * density;
+    canvas.height = height * density;
+    context.scale(density, density);
+    const selected = agents.find(agent => agent.slot === elements.picker.value);
+    const focus = following ? selected?.position : null;
+    const center = focus ?? { x: 8192, z: 8192 };
+    const ratio = Math.min(width, height) / (focus ? 500 : 16600);
+    const project = point => ({ x: width / 2 + (point.x - center.x) * ratio, y: height / 2 - (point.z - center.z) * ratio });
+    const step = focus ? 50 : 2000;
+    context.font = '11px system-ui';
+    context.strokeStyle = '#294236';
+    context.fillStyle = '#93ad9e';
+    context.beginPath();
+    for (let x = Math.ceil((center.x - width / 2 / ratio) / step) * step; x < center.x + width / 2 / ratio; x += step) {
+      const position = project({ x, z: 0 }).x;
+      context.moveTo(position, 0);
+      context.lineTo(position, height);
+      context.fillText(x, position + 3, 13);
+    }
+    for (let z = Math.ceil((center.z - height / 2 / ratio) / step) * step; z < center.z + height / 2 / ratio; z += step) {
+      const position = project({ x: 0, z }).y;
+      context.moveTo(0, position);
+      context.lineTo(width, position);
+      context.fillText(z, 4, position - 3);
+    }
+    context.stroke();
+    if (selected?.track.length > 1) {
+      context.beginPath();
+      selected.track.forEach((point, index) => {
+        const position = project(point);
+        if (index === 0) context.moveTo(position.x, position.y);
+        else context.lineTo(position.x, position.y);
+      });
+      context.strokeStyle = '#86d9ac';
+      context.stroke();
+    }
+    markers = [];
+    for (const agent of agents) {
+      if (!agent.live || !agent.position) continue;
+      const position = project(agent.position);
+      markers.push({ ...position, slot: agent.slot });
+      context.fillStyle = agent === selected ? '#fae399' : agent.fighting ? '#ff8a79' : '#86d9ac';
+      context.beginPath();
+      context.arc(position.x, position.y, agent === selected ? 6 : 4, 0, Math.PI * 2);
+      context.fill();
+      if (agent === selected || focus) context.fillText(agent.name, position.x + 9, position.y - 5);
+    }
+  }
+
+  function render() {
+    const slot = elements.picker.value;
+    const selected = agents.find(agent => agent.slot === slot);
+    elements.name.textContent = selected ? [selected.name, selected.profile?.archetype].filter(Boolean).join(' · ') : 'Välj en agent';
+    elements.follow.disabled = !selected?.position;
+    elements.follow.setAttribute('aria-pressed', following);
+    elements.follow.textContent = following ? 'Visa hela kartan' : 'Följ på kartan';
+    elements.status.textContent = selected ? [
+      selected.live ? 'Aktiv' : selected.fresh ? 'Ej aktiv' : 'Inaktuell position',
+      selected.team, selected.position && Math.round(selected.position.x) + ' / ' + Math.round(selected.position.z),
+      selected.fighting ? 'I strid' : null, selected.bleeding ? 'Blöder' : null,
+    ].filter(Boolean).join(' · ') : 'Välj på kartan eller i listan.';
+    renderProfile(selected);
+    elements.activity.replaceChildren(...(selected?.history ?? []).map(entry => {
+      const item = document.createElement('li');
+      const title = document.createElement('strong');
+      title.textContent = (entry.action || 'Okänd åtgärd').replaceAll('_', ' ');
+      const time = document.createElement('div');
+      time.className = 'dim';
+      time.textContent = clock.format(entry.at) + ' · ' + ({ done: 'klar', running: 'pågår', failed: 'misslyckad' }[entry.status] ?? entry.status);
+      item.append(title, time);
+      if (entry.detail) {
+        const detail = document.createElement('div');
+        detail.textContent = entry.detail;
+        item.append(detail);
+      }
+      return item;
+    }));
+    draw();
+  }
+
+  canvas.addEventListener('click', event => {
+    const closest = markers.map(marker => ({ ...marker, distance: Math.hypot(marker.x - event.offsetX, marker.y - event.offsetY) }))
+      .sort((a, b) => a.distance - b.distance)[0];
+    if (closest?.distance <= 14) { elements.picker.value = closest.slot; render(); }
+  });
+  elements.picker.addEventListener('change', () => { if (!elements.picker.value) following = false; render(); });
+  elements.follow.addEventListener('click', () => { following = !following; render(); });
+  new ResizeObserver(draw).observe(canvas);
+
+  async function refresh() {
+    try {
+      const response = await fetch('/api/agents', { cache: 'no-store' });
+      if (!response.ok) throw new Error('Offline');
+      const data = await response.json();
+      agents = data.agents;
+      projects = data.projects;
+      elements['world-summary'].textContent = [data.population.clans + ' aktiva klaner',
+        data.population.settlements + ' bekräftade högkvarter', data.population.expeditions + ' aktiva byggplaner'].join(' · ');
+      const metrics = data.metrics;
+      elements.metrics.textContent = metrics ? [
+        'Senaste ' + Math.round(metrics.windowMs / 1000) + ' s',
+        metrics.actions.confirmed + ' lyckade handlingar',
+        metrics.actions.failed + ' misslyckade handlingar',
+        metrics.model.requests + ' Qwen-anrop',
+        metrics.model.meanLatencyMs == null ? null : metrics.model.meanLatencyMs + ' ms i snitt',
+        metrics.model.p95LatencyMs == null ? null : 'p95 ' + metrics.model.p95LatencyMs + ' ms',
+        metrics.model.queued == null ? null : metrics.model.queued + ' i kö · max ' + metrics.model.peakQueued,
+        metrics.model.lastSuccessfulBackend ? 'Senast använd · ' + metrics.model.byBackend[metrics.model.lastSuccessfulBackend]?.model : null,
+        ...(metrics.model.backends ?? []).map(backend => backend.model + ' ' + ({
+          ready: 'redo', unknown: 'kontrolleras', unavailable: 'offline', cooldown: 'pausad', disabled: 'avstängd',
+          invalid_configuration: 'ogiltiga inställningar',
+        }[backend.availability] ?? backend.availability)),
+      ].filter(Boolean).join(' · ') : 'Inväntar mätvärden från planeraren';
+      const slot = elements.picker.value;
+      const names = agents.map(agent => new Option(agent.name + (agent.live ? '' : ' (ej aktiv)'), agent.slot));
+      const current = Array.from(elements.picker.options).slice(1);
+      if (names.length !== current.length || names.some((option, index) => option.value !== current[index]?.value || option.text !== current[index]?.text)) {
+        elements.picker.replaceChildren(new Option('Alla agenter', ''), ...names);
+        if (agents.some(agent => agent.slot === slot)) elements.picker.value = slot;
+      }
+      elements.connection.textContent = agents.filter(agent => agent.live).length + ' aktiva · ' + (data.sampledAt ? clock.format(data.sampledAt) : 'väntar på data');
+      render();
+    } catch {
+      elements.connection.textContent = 'Tappade anslutningen till översikten';
+    }
+    setTimeout(refresh, 2000);
+  }
+  refresh();
+</script>
+</html>

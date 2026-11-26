@@ -1,0 +1,805 @@
+{
+  "sgcworld01": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 3,
+      "planning": 1,
+      "exploration": 3,
+      "events": 3
+    }
+  },
+  "sgcworld02": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 2,
+      "exploration": 2,
+      "events": 1
+    }
+  },
+  "sgcworld03": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 3,
+      "exploration": 2,
+      "events": 4
+    }
+  },
+  "sgcworld04": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 5,
+      "planning": 4,
+      "exploration": 2,
+      "events": 2
+    }
+  },
+  "sgcworld05": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 1,
+      "planning": 2,
+      "exploration": 4,
+      "events": 5
+    }
+  },
+  "sgcworld06": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 5,
+      "construction": 1,
+      "planning": 3,
+      "exploration": 3,
+      "events": 3
+    }
+  },
+  "sgcworld07": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 4,
+      "scavenging": 2,
+      "construction": 1,
+      "planning": 4,
+      "exploration": 3,
+      "events": 1
+    }
+  },
+  "sgcworld08": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 3,
+      "planning": 5,
+      "exploration": 3,
+      "events": 4
+    }
+  },
+  "sgcworld09": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 2,
+      "planning": 3,
+      "exploration": 5,
+      "events": 2
+    }
+  },
+  "sgcworld10": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 4,
+      "exploration": 4,
+      "events": 5
+    }
+  },
+  "sgcworld11": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 5,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 5,
+      "exploration": 4,
+      "events": 3
+    }
+  },
+  "sgcworld12": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 4,
+      "planning": 1,
+      "exploration": 4,
+      "events": 1
+    }
+  },
+  "sgcworld13": {
+    "traits": [
+      "inventive",
+      "resourceful"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 3,
+      "planning": 4,
+      "exploration": 3,
+      "events": 4
+    }
+  },
+  "sgcworld14": {
+    "traits": [
+      "inventive",
+      "resourceful"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 5,
+      "exploration": 2,
+      "events": 2
+    }
+  },
+  "sgcworld15": {
+    "traits": [
+      "inventive",
+      "resourceful"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 1,
+      "exploration": 2,
+      "events": 5
+    }
+  },
+  "sgcworld16": {
+    "traits": [
+      "inventive",
+      "resourceful"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 5,
+      "planning": 2,
+      "exploration": 2,
+      "events": 3
+    }
+  },
+  "sgcworld17": {
+    "traits": [
+      "reserved",
+      "independent"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 1,
+      "planning": 5,
+      "exploration": 4,
+      "events": 1
+    }
+  },
+  "sgcworld18": {
+    "traits": [
+      "reserved",
+      "independent"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 5,
+      "construction": 1,
+      "planning": 1,
+      "exploration": 3,
+      "events": 4
+    }
+  },
+  "sgcworld19": {
+    "traits": [
+      "reserved",
+      "independent"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 4,
+      "scavenging": 2,
+      "construction": 1,
+      "planning": 2,
+      "exploration": 3,
+      "events": 2
+    }
+  },
+  "sgcworld20": {
+    "traits": [
+      "reserved",
+      "independent"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 3,
+      "planning": 3,
+      "exploration": 3,
+      "events": 5
+    }
+  },
+  "sgcworld21": {
+    "traits": [
+      "bold",
+      "competitive"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 2,
+      "planning": 1,
+      "exploration": 5,
+      "events": 3
+    }
+  },
+  "sgcworld22": {
+    "traits": [
+      "bold",
+      "competitive"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 2,
+      "exploration": 4,
+      "events": 1
+    }
+  },
+  "sgcworld23": {
+    "traits": [
+      "bold",
+      "competitive"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 5,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 3,
+      "exploration": 4,
+      "events": 4
+    }
+  },
+  "sgcworld24": {
+    "traits": [
+      "bold",
+      "competitive"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 4,
+      "planning": 4,
+      "exploration": 4,
+      "events": 2
+    }
+  },
+  "sgcworld25": {
+    "traits": [
+      "sociable",
+      "generous"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 3,
+      "planning": 2,
+      "exploration": 3,
+      "events": 5
+    }
+  },
+  "sgcworld26": {
+    "traits": [
+      "sociable",
+      "generous"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 3,
+      "exploration": 2,
+      "events": 3
+    }
+  },
+  "sgcworld27": {
+    "traits": [
+      "sociable",
+      "generous"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 4,
+      "exploration": 2,
+      "events": 1
+    }
+  },
+  "sgcworld28": {
+    "traits": [
+      "sociable",
+      "generous"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 5,
+      "planning": 5,
+      "exploration": 2,
+      "events": 4
+    }
+  },
+  "sgcworld29": {
+    "traits": [
+      "wary",
+      "protective"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 1,
+      "planning": 3,
+      "exploration": 4,
+      "events": 2
+    }
+  },
+  "sgcworld30": {
+    "traits": [
+      "wary",
+      "protective"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 5,
+      "construction": 1,
+      "planning": 4,
+      "exploration": 3,
+      "events": 5
+    }
+  },
+  "sgcworld31": {
+    "traits": [
+      "wary",
+      "protective"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 4,
+      "scavenging": 2,
+      "construction": 1,
+      "planning": 5,
+      "exploration": 3,
+      "events": 3
+    }
+  },
+  "sgcworld32": {
+    "traits": [
+      "wary",
+      "protective"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 3,
+      "planning": 1,
+      "exploration": 3,
+      "events": 1
+    }
+  },
+  "sgcworld33": {
+    "traits": [
+      "disciplined",
+      "stubborn"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 2,
+      "planning": 4,
+      "exploration": 5,
+      "events": 4
+    }
+  },
+  "sgcworld34": {
+    "traits": [
+      "disciplined",
+      "stubborn"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 5,
+      "exploration": 4,
+      "events": 2
+    }
+  },
+  "sgcworld35": {
+    "traits": [
+      "disciplined",
+      "stubborn"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 5,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 1,
+      "exploration": 4,
+      "events": 5
+    }
+  },
+  "sgcworld36": {
+    "traits": [
+      "disciplined",
+      "stubborn"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 4,
+      "planning": 2,
+      "exploration": 4,
+      "events": 3
+    }
+  },
+  "sgcworld37": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 3,
+      "planning": 5,
+      "exploration": 3,
+      "events": 1
+    }
+  },
+  "sgcworld38": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 1,
+      "exploration": 2,
+      "events": 4
+    }
+  },
+  "sgcworld39": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 3,
+      "planning": 2,
+      "exploration": 2,
+      "events": 2
+    }
+  },
+  "sgcworld40": {
+    "traits": [
+      "patient",
+      "methodical"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 1,
+      "scavenging": 2,
+      "construction": 5,
+      "planning": 3,
+      "exploration": 2,
+      "events": 5
+    }
+  },
+  "sgcworld41": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 1,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 1,
+      "planning": 1,
+      "exploration": 4,
+      "events": 3
+    }
+  },
+  "sgcworld42": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 5,
+      "construction": 1,
+      "planning": 2,
+      "exploration": 3,
+      "events": 1
+    }
+  },
+  "sgcworld43": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 4,
+      "scavenging": 2,
+      "construction": 1,
+      "planning": 3,
+      "exploration": 3,
+      "events": 4
+    }
+  },
+  "sgcworld44": {
+    "traits": [
+      "curious",
+      "observant"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 3,
+      "construction": 3,
+      "planning": 4,
+      "exploration": 3,
+      "events": 2
+    }
+  },
+  "sgcworld45": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 4,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 4,
+      "construction": 2,
+      "planning": 2,
+      "exploration": 5,
+      "events": 5
+    }
+  },
+  "sgcworld46": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 3,
+      "exploration": 4,
+      "events": 3
+    }
+  },
+  "sgcworld47": {
+    "traits": [
+      "loyal",
+      "watchful"
+    ],
+    "riskTolerance": 5,
+    "schedule": "day",
+    "skills": {
+      "combat": 5,
+      "scavenging": 3,
+      "construction": 2,
+      "planning": 4,
+      "exploration": 4,
+      "events": 1
+    }
+  },
+  "viktor": {
+    "traits": [
+      "cautious",
+      "patient",
+      "practical"
+    ],
+    "riskTolerance": 2,
+    "schedule": "day",
+    "skills": {
+      "combat": 3,
+      "scavenging": 3,
+      "construction": 5,
+      "planning": 4,
+      "exploration": 2,
+      "events": 3
+    }
+  },
+  "birgit": {
+    "traits": [
+      "observant",
+      "calm",
+      "protective"
+    ],
+    "riskTolerance": 1,
+    "schedule": "night",
+    "skills": {
+      "combat": 2,
+      "scavenging": 4,
+      "construction": 2,
+      "planning": 4,
+      "exploration": 4,
+      "events": 3
+    }
+  },
+  "hanna": {
+    "traits": [
+      "inventive",
+      "loyal",
+      "resourceful"
+    ],
+    "riskTolerance": 3,
+    "schedule": "day",
+    "skills": {
+      "combat": 2,
+      "scavenging": 5,
+      "construction": 3,
+      "planning": 3,
+      "exploration": 3,
+      "events": 4
+    }
+  }
+}

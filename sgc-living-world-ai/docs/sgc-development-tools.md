@@ -1,0 +1,49 @@
+# SGC development tooling
+
+Verified against the installed DayZ 1.30 and Expansion 1.9.85 on 26 November 2026. Check signatures in the installed scripts first. Validate engine behavior with the diagnostic server, an isolated profile and a fresh mission instance ID. Keep third-party material under ignored `reference/` or `build/` directories.
+
+| Source reviewed | License and dependencies | SGC use |
+| --- | --- | --- |
+| [StarDZ Modding Skills](https://github.com/StarDZ-Team/Dayz-Modding-Skills/tree/3f07308589d4be1c3fa20cf303c741a2f03655fa) | MIT. Markdown and examples can be read locally without a service. | Use the Enforce scoping, API and build references during review. Validate each example against the installed game because the skill describes patterns across versions. |
+| [Agentic-Z](https://github.com/DayZ-n-Chill/Agentic-Z/tree/4c5263f768acc2f8e07157057397e6640ba148b1) | Custom source-available license, with redistribution and commercial restrictions. Offline validator uses Python. The wider kit includes Node tooling, DayZ Tools wrappers and optional hosted search. | Keep the offline validator outside SGC source. Its Enforce and module checks can flag review candidates. Retain local staging and diagnostics for packing and engine proof. The full plugin, RCON workflows and hosted embedding service remain outside the project. |
+| [Bohemia DayZ Script Diff](https://github.com/BohemiaInteractive/DayZ-Script-Diff/tree/78be1c402eec249e4e4cdac7e1fef71006e94d20) | DayZ Public License. Plain Enforce source, with attribution, noncommercial and DayZ-use conditions. | Trace vanilla action conditions, material consumption and native signatures. Check the extracted installed build when the published branch differs. |
+| [Expansion Scripts](https://github.com/salutesh/DayZ-Expansion-Scripts/tree/14fd692bd7eb46df05853ea31ee3d481239a826c) | The reviewed experimental tree exposes source and has no root redistribution license. Expansion scripts depend on DayZ and other Expansion modules. | Reference eAI navigation, FSM recovery, bandaging, market and vehicle code. Bind SGC to the installed version's declarations and use a native fixture before enabling an action. |
+| [DayZ Internal File Finder](https://github.com/yadzapp/diff/tree/7338587e5ad7d1512ded1fae1b1034fa88a07d1b) | MIT for the indexing application. The indexed game source follows its own terms. Node 20 or newer for the local generator. | Use the public browser index for quick versioned search and inheritance lookups. Build the local index only when offline search needs it. |
+| [SoZ SmartAI](https://github.com/naxIO/SoZ_SmartAI/tree/1b3100d9fbe707b1039a63b8c7f107aa8ccd2481) | No root license at the reviewed revision. Its patches depend on Expansion AI. | Study detection thresholds, crouch travel, disengagement and waypoint recovery as design ideas. The source changes some of the same eAI methods SGC uses, so keep its mod and code outside this installation. |
+| [StarDZ Modding Wiki](https://github.com/StarDZ-Team/DayZ-Modding-Wiki/tree/e8d971e3941c274befdd6596baba2e5119efb3e4) | CC BY-SA 4.0. Markdown is directly readable. The optional site build uses VitePress and Node. | Consult the performance, script module, Central Economy and navigation articles. Verify recommendations that affect tick cost with local measurements. |
+| [DayZ Labs](https://github.com/Borcioo/dayz-labs/tree/dbd6ad3e54e30c81a9aeb88fcb9f60f007804c2a) | GPL-3.0. Windows, DayZ and DayZ Tools. Source targets .NET 8. The prebuilt release is described as self-contained. | Its log classifier and Central Economy tools are relevant if the current tools leave a gap. Its tray, service lifecycle and build wrappers duplicate the team's current workflows. |
+| [DayZ AI Puppet](https://github.com/awdemos/dayz-ai-puppet/tree/65aca339ffdee19d52646d5f9a6706a2ad93b292) | MIT declared in package metadata. Python 3.11+, local screen capture and input dependencies, and an external Kimi model in its default loop. | Keep as an experimental reference for separating fast reflexes from episodic memory and slow planning. SGC uses its server-authoritative bridge and local Qwen. |
+
+## Local development workflow
+
+1. Use the installed scripts and the pinned references to find the declaration, the action conditions and actual inventory mutations.
+2. Run the Node suite with `node --test tools/*.test.mjs` from an environment that expands globs. On Windows PowerShell use `$tests = (Get-ChildItem tools -Filter 'sgc*.test.mjs').FullName` followed by `node --test @tests`.
+3. Pack the candidate with `tools/pack_mod.ps1 -StageOnly`. The command returns the PBO path and SHA-256 and keeps production untouched. DayZ Tools packed a candidate in a fresh build directory while the live PBO hash remained unchanged.
+4. Use an isolated DayZ profile to run `tools/test_sgc_resource_fixture.ps1` with the relevant case. Verify the outcome in the snapshot receipt and the real world or inventory. A PBO build verifies packaging. Loading a mission verifies Enforce compilation and dependency resolution.
+5. Check performance and save integrity under the same workload before promoting a change. Use matched server timing and client presentation intervals for player-facing claims.
+
+## Codex recovery after usage resets
+
+The installed VS Code extension ships Codex CLI `0.171.0-alpha.13.2`. Its generated app-server schema exposes a `usageLimited` goal state, idle and active thread status, and account rate-limit windows. The official goal methods can read and update a stored goal. The documented update takes a desired state and has no condition that checks the prior state atomically. CLI and SDK resume existing threads. A supported way for an external worker to attach to this existing Work session and resume its goal only while it remains usage-limited after a reset remains unverified. A separate runner could race an active session or an intentional pause. [App-server protocol](https://learn.chatgpt.com/docs/app-server) [Codex SDK](https://learn.chatgpt.com/docs/codex-sdk) [Codex Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex)
+
+`tools/check_sgc_codex_recovery.ps1` is an opt-in notification check. Run it on a fresh local JSON summary of the supported `thread/read`, `thread/goal/get`, and `account/rateLimits/read` responses originating from the same authorized client session. Keep just the fields shown below. Collect both live windows when present and use UTC Unix seconds for timestamps. Check once with the exhausted limits and again with a fresh reading after the reported reset; the elapsed time alone is insufficient evidence.
+
+```json
+{
+  "observedAt": 1795731000,
+  "thread": {"id": "example-thread", "status": {"type": "idle"}},
+  "goal": {"threadId": "example-thread", "status": "usageLimited", "createdAt": 1795729000},
+  "rateLimits": {
+    "limitId": "example-limit",
+    "primary": {"usedPercent": 100, "resetsAt": 1795732000},
+    "secondary": {"usedPercent": 22, "resetsAt": 1796000000}
+  }
+}
+```
+
+```powershell
+.\tools\check_sgc_codex_recovery.ps1 -ThreadId example-thread -EvidencePath .\build\recovery-evidence.json -Audible
+.\tools\fixtures\test_sgc_codex_recovery.ps1
+```
+
+A confirmed reset prints a manual-continuation alert for the original thread once per reset. `-Audible` adds a Windows sound, and `-Disabled` skips the check. The script runs once and exits. It stores only thread-scoped observation state and locks it against concurrent checks. The fallback uses local output and requires the operator or an existing authorized client to provide official observations. The tests covered 19 cases including stale evidence, another thread, a different goal, multiple exhausted windows, duplicate workers and observations, disabled checks, manual pauses, blocked goals and completion.
