@@ -8,7 +8,7 @@ if (!path || !Number.isFinite(first) || !(last > first)) {
   throw new Error('Usage: node tools/sgc_performance_report.mjs <script-log> [first-uptime] [last-uptime]');
 }
 
-const phases = ['update', 'inventory', 'nearby', 'snapshot', 'bridge'];
+const phases = ['update', 'inventory', 'nearby', 'snapshot', 'bridge', 'nearby_query'];
 const totals = new Map();
 for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
   const start = line.indexOf('[SgcPerf] mode=');
@@ -39,6 +39,7 @@ for await (const line of createInterface({ input: createReadStream(path), crlfDe
     total.histogram.set(bucket, (total.histogram.get(bucket) ?? 0) + count);
   }
   for (const phase of phases) {
+    if (phase === 'nearby_query' && !row[phase]) continue;
     const [calls, totalMs, maxMs] = row[phase].split(',').map(Number);
     const summary = total.phases[phase];
     summary.calls += calls;

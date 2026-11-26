@@ -8802,7 +8802,9 @@ class IsuBridge
 	{
 		array<Object> objects = new array<Object>();
 		array<CargoBase> cargos = new array<CargoBase>();
+		float queryStarted = SgcPerformance.Begin();
 		GetGame().GetObjectsAtPosition3D(center, 100, objects, cargos);
+		SgcPerformance.EndPhase(SgcPerformance.NEARBY_QUERY, queryStarted);
 
 		int itemCount = 0;
 		IsuEntityInfo nearestLogTree;
@@ -8812,21 +8814,21 @@ class IsuBridge
 			if (!obj || obj == m_Npc)
 				continue;
 
-			vector p = obj.GetPosition();
 			if (obj.IsTree())
 			{
+				vector treePosition = obj.GetPosition();
 				WoodBase tree = WoodBase.Cast(obj);
-				if (tree && Dist2D(center, p) <= 18.0 && tree.IsCuttable() && !tree.IsDamageDestroyed() && tree.GetPrimaryOutput() == "WoodenLog")
+				if (tree && Dist2D(center, treePosition) <= 18.0 && tree.IsCuttable() && !tree.IsDamageDestroyed() && tree.GetPrimaryOutput() == "WoodenLog")
 				{
-					p[1] = GetGame().SurfaceY(p[0], p[2]);
-					float treeDistance = vector.Distance(center, p);
+					treePosition[1] = GetGame().SurfaceY(treePosition[0], treePosition[2]);
+					float treeDistance = vector.Distance(center, treePosition);
 					if (treeDistance <= 18.0 && (!nearestLogTree || treeDistance < nearestLogTree.distance))
 					{
 						nearestLogTree = new IsuEntityInfo();
 						nearestLogTree.classname = tree.GetType();
-						nearestLogTree.x = p[0];
-						nearestLogTree.y = p[1];
-						nearestLogTree.z = p[2];
+						nearestLogTree.x = treePosition[0];
+						nearestLogTree.y = treePosition[1];
+						nearestLogTree.z = treePosition[2];
 						nearestLogTree.distance = treeDistance;
 						nearestLogTree.kind = "log_tree";
 						nearestLogTree.resource_quantity = tree.GetHealth("", "");
@@ -8835,13 +8837,8 @@ class IsuBridge
 				continue;
 			}
 
-			IsuEntityInfo info = new IsuEntityInfo();
-			info.classname = obj.GetType();
-			info.x = p[0];
-			info.y = p[1];
-			info.z = p[2];
-			info.distance = vector.Distance(center, p);
-
+			string classname = obj.GetType();
+			string kind;
 			eAIBase otherAi;
 			PlayerBase player;
 			DayZInfected infected;
@@ -8851,22 +8848,87 @@ class IsuBridge
 			GardenBase garden;
 			ItemBase item;
 
-			if (obj.GetType().Contains("Well_Pump"))
+			if (classname.Contains("Well_Pump"))
 			{
-				info.kind = "water";
+				kind = "water";
 			}
 			else if (Class.CastTo(fireplace, obj))
 			{
 				if (fireplace.IsBurning())
-					info.kind = "fire_burning";
+					kind = "fire_burning";
 				else
-					info.kind = "fire";
+					kind = "fire";
 			}
 			else if (Class.CastTo(garden, obj))
 			{
-				if (info.distance > 40)
+				kind = "garden";
+			}
+			else if (Class.CastTo(otherAi, obj) && otherAi.IsAlive())
+			{
+				kind = "ai";
+			}
+			else if (Class.CastTo(player, obj))
+			{
+				if (!player.IsAlive())
+					kind = "corpse";
+				else
+					kind = "player";
+			}
+			else if (Class.CastTo(infected, obj))
+			{
+				// Tote Infizierte sind lootbare Leichen
+				if (!infected.IsAlive())
+					kind = "corpse";
+				else
+					kind = "infected";
+			}
+			else if (Class.CastTo(animal, obj))
+			{
+				// Tote Tiere sind verwertbare Beute (Befehl: harvest)
+				if (!animal.IsAlive())
+					kind = "animal_corpse";
+				else
+					kind = "animal";
+			}
+			else if (Class.CastTo(car, obj))
+			{
+				kind = "vehicle";
+			}
+			else if (Class.CastTo(item, obj))
+			{
+				// Keep loose items separate from equipment and container cargo.
+				if (itemCount >= 30 || item.GetHierarchyParent())
 					continue;
-				info.kind = "garden";
+				kind = "item";
+			}
+			else
+			{
+				continue;
+			}
+
+			vector p = obj.GetPosition();
+			float distance = vector.Distance(center, p);
+			if (distance > 40 && (kind == "item" || kind == "garden"))
+				continue;
+
+			IsuEntityInfo info = new IsuEntityInfo();
+			info.classname = classname;
+			info.kind = kind;
+			info.x = p[0];
+			info.y = p[1];
+			info.z = p[2];
+			info.distance = distance;
+			if (kind == "ai")
+			{
+				info.name = IsuAgentRegistry.AgentName(otherAi);
+			}
+			else if (kind == "player")
+			{
+				if (player.GetIdentity())
+					info.name = player.GetIdentity().GetName();
+			}
+			else if (kind == "garden")
+			{
 				array<ref Slot> gardenSlots = garden.GetSlots();
 				for (int gardenIndex = 0; gardenIndex < gardenSlots.Count(); gardenIndex++)
 				{
@@ -8875,53 +8937,8 @@ class IsuBridge
 						info.harvestable = true;
 				}
 			}
-			else if (Class.CastTo(otherAi, obj) && otherAi.IsAlive())
+			else if (kind == "item")
 			{
-				info.kind = "ai";
-				// Mit-Agenten sind namentlich erkennbar (Arena-Sozialverhalten)
-				info.name = IsuAgentRegistry.AgentName(otherAi);
-			}
-			else if (Class.CastTo(player, obj))
-			{
-				if (!player.IsAlive())
-				{
-					info.kind = "corpse";
-				}
-				else
-				{
-					info.kind = "player";
-					if (player.GetIdentity())
-						info.name = player.GetIdentity().GetName();
-				}
-			}
-			else if (Class.CastTo(infected, obj))
-			{
-				// Tote Infizierte sind lootbare Leichen
-				if (!infected.IsAlive())
-					info.kind = "corpse";
-				else
-					info.kind = "infected";
-			}
-			else if (Class.CastTo(animal, obj))
-			{
-				// Tote Tiere sind verwertbare Beute (Befehl: harvest)
-				if (!animal.IsAlive())
-					info.kind = "animal_corpse";
-				else
-					info.kind = "animal";
-			}
-			else if (Class.CastTo(car, obj))
-			{
-				info.kind = "vehicle";
-			}
-			else if (Class.CastTo(item, obj))
-			{
-				if (info.distance > 40 || itemCount >= 30)
-					continue;
-				// nur loses Bodenitem, nichts in Haenden/Inventaren
-				if (item.GetHierarchyParent())
-					continue;
-				info.kind = "item";
 				info.item_kind = GroundItemKind(item);
 				info.cargo = CountContents(item);
 				if (PileOfWoodenPlanks.Cast(item))
@@ -8941,13 +8958,10 @@ class IsuBridge
 				}
 				itemCount++;
 			}
-			else
+			else if (kind == "corpse")
 			{
-				continue;
-			}
-
-			if (info.kind == "corpse")
 				info.cargo = CountContents(EntityAI.Cast(obj));
+			}
 
 			state.nearby.Insert(info);
 

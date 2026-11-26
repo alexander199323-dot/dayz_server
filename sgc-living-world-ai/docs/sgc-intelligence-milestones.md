@@ -259,3 +259,57 @@ Use the loopback launcher for a bounded Vulkan pilot after the server timing and
 
 - Persisted patrol and building-waypoint failures are destination-specific and expire. Plans record the failure location and origin so passing through a different area can reopen a route. Caution and exploration alter cooldown and reconsideration. The 52-case Node run and observer JavaScript syntax check passed. The updated route handling is staged for an in-engine blocked-route case.
 - DayZ Tools produced an isolated candidate through `tools/pack_mod.ps1 -StageOnly`, with SHA-256 `BD099C3747A4ADD7BCC22DB862E46D9F675AFE4778C2A7AFF0789C6982FB38A6`. The live PBO kept SHA-256 `13A1E40D4026E09B349631F237A3D90A94DE253574A52CA0B24570D0C8CD1814`. Use [the development tooling assessment](sgc-development-tools.md) to identify authoritative source and local-only diagnostics.
+
+### Initial source synchronization · 26 November 2026
+
+- Published 59 allowlisted text files on `sgc-living-world-ai` in the authorized DayZ repository. Verified remote revision `552b48fd9b90db4e6f423e3f26b1a03bc7be7d6c` and confirmed `main` at its prior revision. The snapshot includes the ISU MIT license and a [review guide](sgc-independent-review.md). It uses a sanitized loopback model configuration and fictional site examples. Production data, deployment settings, local refs, build output and third-party assets remain local. [Published source](https://github.com/alexander199323-dot/dayz_server/tree/sgc-living-world-ai/sgc-living-world-ai)
+- The exported checkout passed all 52 Node tests and 19 PowerShell notification scenarios. The notification check uses local, structured limit evidence and leaves the original goal under manual control. Automatic continuation of this Work session remains unverified. See the [recovery procedure](sgc-development-tools.md#codex-recovery-after-usage-resets).
+
+### Native query timing and snapshot filtering · 26 November 2026
+
+- Added a separate timer for the existing engine object query. The bridge defers position reads and snapshot allocation until an object passes classification. Retained the search radius, record order, distance filters and output limits.
+- In isolated Chernarus instances 114 and 115, each comparison measured 2,700 queries with 30 survivors over 90 seconds. Total nearby time fell from 5.48 to 4.46 seconds. Subtracting native query time, filtering and snapshot assembly took 1.89 versus 0.75 seconds. Native query time was 3.59 versus 3.72 seconds. Total bridge time fell from 7.12 to 6.64 seconds. Both max gaps were 15 ms. Mission-frame p99.9 moved from 6 to 5 ms. Both runs retained every survivor and had zero gaps of at least 50 ms. Chernarus test density and replication load differ from production Deer Isle.
+- Candidate `E656B572B200AFA8F8173B988E3D17615BE59D46147F4E9AFDCBF2712F331662` passed actual handoff, carried-log sawing and rag crafting. Results are in `build/sgc-nearby-query-2321`. The production-targeted build uses the current live scripts as its baseline and carries the observation optimization and query timer.
+- Prepared a local PresentMon capture and streaming report for a synchronized player session. The trace tool started and stopped on this PC. Unit and PowerShell smoke tests verified tail, stall count, and swap-chain reporting using synthetic CSV. No DayZ client was open during these tests.
+- The production-targeted package `EFDEDB75FCA8343E8B0B3CE141B3F3BEFA8CFB1CA4F1A3BBC88C89AFD7339554` passed a separate isolated engine run with 30 survivors, 1,350 timed bridge ticks and a 16.0 ms maximum frame gap in 45 seconds of complete windows. The engine confirmed handoff, sawing and rag crafting. It carries the timing change and deferred observation assembly on the existing live source. The other gameplay changes remain staged.
+- The first deployment check found that one living survivor's native save was pending. The rollout waited for the usual save to complete. The live process then shut down gracefully with zero players. The backup in `build/sgc-nearby-query-2321/pre-deploy-233410` verified the previous PBO, all 760 world files by relative path and size, all 30 native eAI groups, and 75 planner files.
+- The server restarted at 23:34:59 Stockholm time, logged the new native query phase and returned to 30 fresh survivor streams across 10 clans. The first startup probe expired during incremental restoration. A follow-up verified all 30 without another restart. All 75 planner filenames remained present. Staggering, fresh nearby scans and Qwen 2.5 0.5B continue in production.
+
+#### Deer Isle performance after rollout
+
+| Metric | Before rollout, aged process | After rollout, newly restored process |
+| --- | ---: | ---: |
+| Complete timing windows | 285.00 s | 285.02 s |
+| Nearby queries | 8,550 | 8,550 |
+| Aggregate nearby time | 52.72 s | 13.85 s |
+| Aggregate bridge time | 64.76 s | 22.60 s |
+| Mission-update gap p95 / p99 / p99.9 | 1 / 12 / 36 ms | 2 / 2 / 11 ms |
+| Gaps at least 50 ms | 56 | 8 |
+| Worst gap | 67.4 ms | 112.0 ms |
+| Observed clutter and pond warnings | 33,122 | 13,351 |
+| DayZ private memory over the sample | 11,148 to 11,276 MiB | 8,460 to 8,576 MiB |
+
+Both samples began and ended with zero connected human players. The samples used different process ages, terrain streaming and navigation workloads. The live delta cannot isolate the optimization's effect. In the closer-uptime comparison, the fresh-scan windows had 3,600 queries each over 120 seconds. Mean nearby time moved from 1.727 to 1.175 ms. The 50 ms gap count moved from one to zero, while p99.9 moved from 9 to 14 ms. The isolated measurement provides the controlled evidence of less snapshot work.
+
+The new live timer attributed 6.95 of 13.85 seconds of nearby timing to the native object query. The worst bridge batch was 36.0 ms. The worst mission-frame gap was 112 ms. The post-rollout windows had 6,759 terrain warnings in the busiest second. Post-rollout process CPU averaged 1.94 logical cores, with two threads near 0.97 cores each. Median available RAM was 5,910 MiB and the p95 hard-fault read rate was 22 per second. The private memory still grew within the sample.
+
+The client and multiplayer acceptance gate remains open. Compare synchronized client frame gaps, actor replication, and server tails on the same route during combat, travel and construction. Prior loopback tests measured local query responses, so real multiplayer loss remains unmeasured. The local execution policy blocked the proposed temporary inference service toggle. The production Qwen service stayed healthy and the live inference-off comparison remains open.
+
+The observer's one-hour production window reported 438 shared Qwen requests with one allowed in flight. It accepted 422 responses, counted 16 invalid responses and recorded zero timeouts and HTTP errors. Mean and peak latency were 71.3 and 267 ms. Average input and output size were 382.3 and 3.4 tokens. The planner skipped 96 repeated inputs. The model remained on the existing four-thread local CPU launch. Per-agent request rates and a live inference queue wait distribution remain to be measured.
+
+The full local validation passed 54 Node tests, 19 recovery notification scenarios, and all 366 Python tests with zero skips. The two standalone Python smoke scripts and the manual driver's help check also passed. The isolated native-action runs and live restart checks are recorded above.
+
+#### Same-process observation-cache check
+
+The live optimized process ran three 75-second complete windows with all 30 survivors active and zero connected players.
+
+| Nearby reuse | Fresh A1 | 2.8 s B | Fresh A2 |
+| --- | ---: | ---: | ---: |
+| Native queries | 2,250 | 1,401 | 2,250 |
+| Native query time | 9.18 s | 5.97 s | 8.45 s |
+| Aggregate nearby time | 10.99 s | 7.29 s | 10.38 s |
+| Mission-update gap p99.9 | 23 ms | 16 ms | 20 ms |
+| Gaps at least 50 ms | 3 | 4 | 11 |
+| Worst gap | 72.0 ms | 69.0 ms | 106.0 ms |
+
+Reuse reduced engine query count and total query time. The stall counts varied across fresh-scan windows as well. The original fresh-scan settings were restored byte for byte. Keep fresh scans as the production default while the gameplay trace is pending. The three reports are under `build/sgc-nearby-query-2321/live-cache-*.json`.
