@@ -313,3 +313,59 @@ The live optimized process ran three 75-second complete windows with all 30 surv
 | Worst gap | 72.0 ms | 69.0 ms | 106.0 ms |
 
 Reuse reduced engine query count and total query time. The stall counts varied across fresh-scan windows as well. The original fresh-scan settings were restored byte for byte. Keep fresh scans as the production default while the gameplay trace is pending. The three reports are under `build/sgc-nearby-query-2321/live-cache-*.json`.
+
+Published the reviewed performance code, capture tools and updated evidence on the dedicated `sgc-living-world-ai` branch. GitHub returned revision `00ac7329cdd827a8fae9f4c9a449861835c2c1aa`. The public checkout passed 54 Node tests and 19 notification scenarios. [Published revision](https://github.com/alexander199323-dot/dayz_server/commit/00ac7329cdd827a8fae9f4c9a449861835c2c1aa)
+
+### Extended production soak · 26–27 November 2026
+
+- The recorder completed 91 samples over 30 minutes on the same Deer Isle process with the optimized package and fresh scans. It observed 29–30 living survivors, zero human players and no local client. Loopback game queries returned 91 replies, with a 30.57 ms median, 61.49 ms p95 and 62.55 ms maximum. These queries cover local service response time.
+- Over 1,785 seconds of complete timing windows, mission-update gaps had p95, p99 and p99.9 values of 1, 2 and 17 ms. Ten gaps were at least 50 ms. The 157 ms worst window had just one such gap, with a 150 ms bridge batch and a 112 ms native nearby query in the window. The bridge batch is timed before the same mission update records its frame gap. This implicates synchronous bridge work in that stall. Attribution for the other stalls and the player's visible stutter remains open.
+- Private memory rose from 9,041 to 9,836 MiB, and working set rose from 8,391 to 9,186 MiB. Private memory increased by 120–135 MiB across each five-minute block. The sampled rate was about 1,591 MiB per hour. Available system RAM reached 3,954 MiB. This capture shows continued growth. Longer measurements and allocation provenance are required to distinguish retained engine caches from a leak.
+- The two Windows memory maps at 00:08 and 00:17 showed an increase of 251.08 MiB in process-private commitment. The 1–16 MiB committed-private region band grew by 247.67 MiB and 25 regions. Mapped and image commitment stayed effectively flat in those samples. The probe reads region attributes and sizes. It cannot attribute allocations to a mod or call stack. [Microsoft memory query reference](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
+- The busiest DayZ thread used 0.98 of a logical core at p95 while total DayZ CPU used about one core. In the earlier five-minute window after the same rollout, logical cores 18 and 0 reached 94% and 93% at p95. Those are host-wide counters. Disk read and write service times in the 30-minute soak were 0.74 and 0.11 ms at p95, and hard-fault reads peaked at 19 per second.
+- There were 337,429 clutter and pond warnings in the complete frame windows and a peak of 895 in one second. Those warning strings total 35.25 MB, about 64% of the RPT growth before counting line endings. The startup log contained 82 clutter and two pond warnings before the first SGC bridge started. The warning count had a weak positive association with worst gap by window (r=0.12). Native query time had r=0.25. The RPT and error log each added about 55.4 MB during the soak.
+- A further 49,843 engine errors in those complete windows report that a shape already loaded with the `AI` interaction layer was requested with the `CHARACTER` layer. Three wall and gate assets account for those lines and 14.51 MB of message text. The most frequent is `wall_pipefencewall_8.p3d` (44,094). Counts per window had r=-0.04 against its worst gap. The evidence establishes repeated asset diagnostics and their log volume. The installed caller and the effects of changing the assets remain open.
+- The measured process later logged a successful graceful termination at 03:54:05. The next process started at 03:54:36 and returned to 30 living survivors across 10 clans. The package and fresh-scan settings were verified again. The cause of the later shutdown request was not established. The timed soak had already completed at 00:27.
+- Evidence is stored under `build/sgc-soak`. The report's midnight fixture covers DayZ's space-padded hour and late log lines. It reproduced the previous five-minute frame report without changing its results.
+
+#### Recurring stalls in the successor process
+
+- A run with the same package and settings showed a distinct persistent stall pattern after about 83 minutes of uptime. In successive ten-minute blocks ending around 05:14, 05:24 and 05:34, gaps of at least 50 ms rose from 14 to 568 to 926. The last block kept its 18,002 nearby queries, close to 18,000 in each preceding block. At 05:25:12, the 260 ms worst gap was in a window with a 28 ms maximum bridge batch and an 11 ms maximum native query. Many windows reported 15 gaps of at least 100 ms in about 15 seconds, consistent with a recurring event on that time scale.
+- A complete five-minute capture at 05:38 observed 30 living survivors and zero human players at all 16 samples. In 285 seconds of complete timing windows there were 657 gaps of at least 50 ms and 287 gaps of at least 100 ms. P95, p99 and p99.9 were 11, 37 and 210 ms. The 253 ms worst window had a 24 ms maximum bridge batch and 13 ms maximum native query. Across all 19 windows, the maximum bridge batch was 42 ms. Any individual bridge batch is too short to account for the worst recurring stalls.
+- The busiest DayZ thread used 0.98 of a logical core at p95. Private memory grew from 11,248 to 11,389 MiB during that five-minute capture. Hard fault reads peaked at 58 per second. Terrain and physics counts were lower than in the earlier, steadier soak. Physics and terrain counts in this capture had r=-0.31 and r=-0.28 against the worst gap per window. The largest repeating stall lacks a measured caller. This result narrows the next timing work to execution outside the instrumented bridge and host scheduling, with client replication still to be measured.
+
+The aged process ran another fresh/reuse/fresh comparison after the recurring stalls appeared. All three samples covered five complete timing windows. They used the same process and 30 living survivors. The loopback player checks returned zero throughout.
+
+| Nearby reuse | Fresh A1 | 2.8 s B | Fresh A2 |
+| --- | ---: | ---: | ---: |
+| Native queries | 2,251 | 1,233 | 2,252 |
+| Native query time | 9.61 s | 5.98 s | 10.46 s |
+| Mission-update gap p99.9 | 223 ms | 30 ms | 239 ms |
+| Gaps at least 50 ms | 168 | 106 | 189 |
+| Gaps at least 100 ms | 76 | 25 | 77 |
+| Worst gap | 268 ms | 267 ms | 275 ms |
+
+The cache cut query workload and reduced the number of large gaps in this test. The worst stalls persisted. The fresh-scan settings were restored byte for byte. Gameplay near other players and fast approaches still require a controlled check before promoting distance-based reuse.
+
+At 05:47 the server shut down gracefully with zero players connected and restarted under its existing manager. The checkpoint verified all 782 world files by SHA-256 and contained 30 native group saves and 75 planner files. After restart, the observer and fresh slot snapshots confirmed all 30 living survivors and 10 clans. The 27 stored goal project identifiers and 27 recorded expedition objectives matched their checkpoint values. The 200-second readiness check expired during the final staggered spawn sequence. A follow-up verified the complete roster, and the local maintenance check now allows 320 seconds. The package, timing configuration and running Qwen backend were verified across the restart.
+
+| Complete live timing windows | Aged process | After restart |
+| --- | ---: | ---: |
+| Seconds | 285.26 | 285.01 |
+| Living survivors and human players | 30 / 0 | 30 / 0 |
+| P95 / p99 / p99.9 mission-update gap | 11 / 37 / 210 ms | 2 / 2 / 7 ms |
+| Gaps at least 50 ms | 657 | 6 |
+| Gaps at least 100 ms | 287 | 1 |
+| Worst gap | 253 ms | 109 ms |
+| Native nearby queries | 8,560 | 8,550 |
+| Mean time per native query | 4.07 ms | 0.83 ms |
+| Private memory | 11,248 to 11,389 MiB | 8,454 to 8,568 MiB |
+
+The restart provided short-term relief under the same package and roster. The process age and resident game state reset. The continuing memory increase and earlier onset at about 83 minutes require a longer capture. A 90-minute follow-up began at 05:58, about ten minutes into the new process. The two five-minute reports, the incremental checkpoint and the longer capture are under `build/sgc-soak/`.
+
+#### Distance-based observation policy and timing detail
+
+- The staged policy reduces nearby observation frequency after a quiet transition for distant physical survivors. It protects urgent vitals, combat, following, vehicles and active transactions. It retains the engine's authority and the existing cadence for vitals, inventory and receipt checks. Far eligibility appears in snapshots as a diagnostic field. Virtual handover, sleep and restore remain unimplemented.
+- The staged timing report associates bridge batch cost and aggregate native query time with the exact worst update in each window. Optional dispatch timing separates time before this mod's callback from the duration of the parent mission callback. It defaults to off. The report accepts earlier production logs.
+- Steam DayZ Tools produced and verified the staged PBO SHA-256 `6E84CF6703A0D58DF750A2254946B1F712AA600FD4AE8A3E84B195C02433B998`. The scoped Enforce static validator returned zero warnings and zero errors. All 55 Node tests, all 366 Python tests and 19 notification scenarios passed. Packaging and static validation precede native mission testing.
+- The isolated integrated diagnostic reached its 1,157 MiB job cap and timed out during startup. A standalone policy run reached its 1,350 MiB cap and timed out as well. The next standalone run, capped at 2,294 MiB, reached local Steam initialization and exited with the engine's allocation failure before the mission assertions ran. All three attempts used separate profiles and local ports. This round produced no engine evidence for the 18 policy checks or for approaching a survivor on foot or in a vehicle. Keep the policy disabled until that evidence is available.

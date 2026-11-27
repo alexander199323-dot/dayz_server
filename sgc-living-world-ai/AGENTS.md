@@ -25,6 +25,9 @@ Build autonomous DayZ survivors that explore and loot, gather and craft, build a
 - Keep all 30 survivors and their world, inventories, memories, goals and clan projects. Prefer reversible scheduling changes and isolated comparisons. Verify the rollback package and world persistence before restarting or changing the live mod.
 - Retain the current Qwen 2.5 0.5B production route. Qwen 3 8B promotion and additional expensive gameplay features wait for an acceptable performance baseline. Resume the gameplay roadmap once measurements substantiate stability.
 - The server bridge supports staggered slots through `IsuSurvivor/sgc_performance.json` in the active profile. Keep action verification and survival checks at their existing cadence when profiling other workloads. Use the milestone ledger to distinguish isolated controls, live server measurements and gameplay-client evidence.
+- Use `tools/measure_sgc_soak.ps1` and `tools/sgc_soak_report.mjs` to compare long-running memory, warning, and mission-frame behavior within the same server process. Use the client frame capture during a reproducible gameplay session. Confirm the roster, player count and package revision for both sides of a performance comparison.
+- Compare timing windows at similar process ages. A clean startup or a short idle sample can miss a periodic stall that appears much later. Record whether the bridge and native query were slow in the same update. Preserve terrain and physics errors for correlation.
+- Keep distance-based observation reduction opt-in. Treat distant eligibility as diagnostic data until physical suspension, save verification and restoration have passed isolated lifecycle tests. Keep combat, urgent survival and native transactions on current server state.
 
 
 ## Evidence and release

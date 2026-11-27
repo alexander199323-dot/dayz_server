@@ -1,0 +1,150 @@
+param(
+    [ValidateRange(30, 14400)][int]$Seconds = 1800,
+    [ValidateRange(5, 120)][int]$IntervalSeconds = 20,
+    [ValidateRange(1, 65535)][int]$QueryPort = 2305,
+    [ValidateRange(1, 65535)][int]$ObserverPort = 8790
+)
+
+$ErrorActionPreference = 'Stop'
+$project = Split-Path $PSScriptRoot -Parent
+$root = (Resolve-Path (Join-Path $project '..')).Path
+$exe = Join-Path $root 'DayZServer_x64.exe'
+$server = @(Get-Process DayZServer_x64 -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)
+if ($server.Count -ne 1) { throw 'Expected one production DayZ server.' }
+$serverId = $server[0].Id
+$serverStart = $server[0].StartTime
+$profile = Join-Path $root 'profiles'
+$bridge = Join-Path $profile 'IsuSurvivor'
+$stamp = $serverStart.ToString('yyyy-MM-dd_HH-mm-ss')
+$pbo = Join-Path $root '@IsuSurvivor\addons\IsuSurvivor.pbo'
+$dir = (New-Item -ItemType Directory -Force -Path (Join-Path $project 'build\sgc-soak')).FullName
+$name = 'soak-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.jsonl'
+$output = Join-Path $dir $name
+$writer = [IO.StreamWriter]::new($output, $false, [Text.UTF8Encoding]::new($false))
+$writer.AutoFlush = $true
+
+function Write-Record($Record) {
+    $writer.WriteLine(($Record | ConvertTo-Json -Depth 6 -Compress))
+}
+
+function Read-LocalGameQuery {
+    $client = [Net.Sockets.UdpClient]::new()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $client.Client.ReceiveTimeout = 900
+        $client.Connect('127.0.0.1', $QueryPort)
+        [byte[]]$message = @(255,255,255,255,84) + [Text.Encoding]::ASCII.GetBytes("Source Engine Query"+[char]0)
+        $sender = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+        $null = $client.Send($message, $message.Length)
+        $reply = $client.Receive([ref]$sender)
+        if ($reply.Length -ge 9 -and $reply[4] -eq 65) {
+            $message += $reply[5..8]
+            $null = $client.Send($message, $message.Length)
+            $reply = $client.Receive([ref]$sender)
+        }
+        if ($reply.Length -lt 20 -or $reply[4] -ne 73) { return $null }
+        $offset = 6
+        foreach ($field in 1..4) {
+            $zero = [Array]::IndexOf($reply, [byte]0, $offset)
+            if ($zero -lt 0) { return $null }
+            $offset = $zero + 1
+        }
+        if ($reply.Length -gt ($offset + 2)) {
+            return @{ players = [int]$reply[$offset + 2]; latencyMs = [math]::Round($timer.Elapsed.TotalMilliseconds, 2) }
+        }
+    } catch [Net.Sockets.SocketException] {
+        return $null
+    } finally {
+        $client.Dispose()
+    }
+}
+
+function Read-OptionalCounters([string]$Class, [string]$Filter) {
+    try {
+        if ($Filter) { return Get-CimInstance -ClassName $Class -Filter $Filter -OperationTimeoutSec 4 }
+        return Get-CimInstance -ClassName $Class -OperationTimeoutSec 4
+    } catch { return $null }
+}
+
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$previous = $null
+$samples = 0
+$reason = 'duration'
+try {
+    Write-Record ([ordered]@{ type = 'start'; pid = $serverId; serverStart = $serverStart.ToString('o')
+        scriptLog = "script_$stamp.log"; rpt = "DayZServer_x64_$stamp.RPT"; seconds = $Seconds
+        intervalSeconds = $IntervalSeconds; pboSha256 = (Get-FileHash -LiteralPath $pbo).Hash })
+    Write-Host "Recording live server PID $serverId to $output"
+    while ($true) {
+        $current = Get-Process -Id $serverId -ErrorAction SilentlyContinue
+        if (!$current -or $current.StartTime -ne $serverStart) { $reason = 'server_changed'; break }
+        $at = [DateTimeOffset]::Now
+        $elapsed = $clock.Elapsed.TotalSeconds
+        $threads = @{}
+        foreach ($thread in $current.Threads) {
+            try { $threads[$thread.Id] = $thread.TotalProcessorTime.TotalSeconds } catch {}
+        }
+        $memory = Read-OptionalCounters 'Win32_PerfFormattedData_PerfOS_Memory'
+        $committed = $null
+        if ($memory) { $committed = [math]::Round($memory.CommittedBytes / 1MB) }
+        $disk = Read-OptionalCounters 'Win32_PerfRawData_PerfDisk_PhysicalDisk' "Name='_Total'"
+        $query = Read-LocalGameQuery
+        $population = $null
+        $heartbeat = $null
+        try { $population = (Invoke-RestMethod "http://127.0.0.1:$ObserverPort/api/agents" -TimeoutSec 2).population } catch {}
+        try { $heartbeat = Get-Content -LiteralPath (Join-Path $bridge 'state_viktor.json') -Raw | ConvertFrom-Json } catch {}
+        $rpt = Get-Item -LiteralPath (Join-Path $profile "DayZServer_x64_$stamp.RPT") -ErrorAction SilentlyContinue
+        $errorLog = Get-Item -LiteralPath (Join-Path $profile "error_$stamp.log") -ErrorAction SilentlyContinue
+        $cpu = $current.TotalProcessorTime.TotalSeconds
+        $cores = $null
+        $hot = @()
+        $readMs = $null
+        $writeMs = $null
+        $diskReads = $null
+        $diskWrites = $null
+        if ($previous) {
+            $span = $elapsed - $previous.elapsed
+            $cores = [math]::Round(($cpu - $previous.cpu) / $span, 3)
+            $hot = @(foreach ($threadId in $threads.Keys) {
+                if ($previous.threads.ContainsKey($threadId) -and $threads[$threadId] -ge $previous.threads[$threadId]) {
+                    [pscustomobject]@{ id = $threadId; cores = [math]::Round(($threads[$threadId] - $previous.threads[$threadId]) / $span, 3) }
+                }
+            }) | Sort-Object cores -Descending | Select-Object -First 4
+            if ($disk -and $previous.disk -and $disk.Frequency_PerfTime -gt 0) {
+                $readCount = [double]$disk.AvgDisksecPerRead_Base - [double]$previous.disk.AvgDisksecPerRead_Base
+                $writeCount = [double]$disk.AvgDisksecPerWrite_Base - [double]$previous.disk.AvgDisksecPerWrite_Base
+                if ($readCount -ge 0) { $diskReads = [math]::Round($readCount / $span, 2) }
+                if ($writeCount -ge 0) { $diskWrites = [math]::Round($writeCount / $span, 2) }
+                if ($readCount -gt 0) { $readMs = 1000 * ([double]$disk.AvgDisksecPerRead - [double]$previous.disk.AvgDisksecPerRead) / $disk.Frequency_PerfTime / $readCount }
+                if ($writeCount -gt 0) { $writeMs = 1000 * ([double]$disk.AvgDisksecPerWrite - [double]$previous.disk.AvgDisksecPerWrite) / $disk.Frequency_PerfTime / $writeCount }
+            }
+        }
+        Write-Record ([ordered]@{
+            type = 'sample'; at = $at.ToString('o'); elapsed = [math]::Round($elapsed, 3); uptime = $heartbeat.uptime
+            privateMiB = [math]::Round($current.PrivateMemorySize64 / 1MB); workingMiB = [math]::Round($current.WorkingSet64 / 1MB)
+            serverCores = $cores; threadCount = $threads.Count; busyThreads = @($hot); availableMiB = $memory.AvailableMBytes
+            committedMiB = $committed
+            pageReadsPerSecond = $memory.PageReadsPersec; pagesInPerSecond = $memory.PagesInputPersec
+            diskReadsPerSecond = $diskReads; diskWritesPerSecond = $diskWrites; avgDiskReadMs = $readMs; avgDiskWriteMs = $writeMs
+            diskQueue = $disk.CurrentDiskQueueLength; rptBytes = $rpt.Length; errorBytes = $errorLog.Length
+            live = $population.active; clans = $population.clans; expeditions = $population.expeditions
+            players = $query.players; loopbackQueryMs = $query.latencyMs
+            localClient = [bool](Get-Process DayZ_x64 -ErrorAction SilentlyContinue)
+            diagnostic = [bool](Get-Process DayZDiag_x64 -ErrorAction SilentlyContinue)
+            collectorMs = [math]::Round(($clock.Elapsed.TotalSeconds - $elapsed) * 1000)
+        })
+        $previous = @{ elapsed = $elapsed; cpu = $cpu; threads = $threads; disk = $disk }
+        $samples++
+        if ($elapsed -ge $Seconds) { break }
+        Start-Sleep -Milliseconds ([math]::Max(0, [math]::Round(1000 * ([math]::Min($Seconds, $samples * $IntervalSeconds) - $clock.Elapsed.TotalSeconds))))
+    }
+} catch {
+    $reason = 'collector_error'
+    throw
+} finally {
+    try {
+        Write-Record ([ordered]@{ type = 'end'; reason = $reason; samples = $samples; elapsed = [math]::Round($clock.Elapsed.TotalSeconds, 3) })
+    } finally { $writer.Dispose() }
+}
+
+[pscustomobject]@{ Path = $output; Samples = $samples; Reason = $reason }

@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { reportSoak } from './sgc_soak_report.mjs';
+
+test('reconciles a continuous soak across midnight and counts warnings before the bridge starts', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sgc-soak-test-'));
+  const scriptLog = 'script_2026-11-26_23-59-00.log';
+  const rpt = 'DayZServer_x64_2026-11-26_23-59-00.RPT';
+  const file = 'soak.jsonl';
+  const mismatch = "   PHYSICS   (E): LODShape: 'dz\\walls\\gate.p3d' was instanced with interaction layer 'AI' but now there is an attempt to load it with 'CHARACTER'.";
+  const physicsError = '   PHYSICS   (E): Failed to load a shape.';
+  const performance = (clock, uptime, gap, work = '') => clock + ' SCRIPT : [SgcPerf] mode=staggered uptime=' + uptime
+    + ' seconds=15 frames=10 over50=1 over100=0 max_gap_ms=' + gap
+    + ' max_timeslice_ms=' + gap + ' max_bridge_calls=1 max_bridge_ms=5 nearby_reuse_ms=0'
+    + work + ' update=1,0,0 inventory=1,0,0 nearby=1,4,4 snapshot=1,0,0 bridge=1,5,5 nearby_query=1,3,3 gap_buckets=1:9,' + gap + ':1';
+  t.after(async () => {
+    for (const path of [scriptLog, rpt, file]) await unlink(join(dir, path));
+    await rmdir(dir);
+  });
+  await writeFile(join(dir, scriptLog), [
+    "23:59:05.111 SCRIPT : [IsuSurvivor] bridge v0.14-sessionfix slot 'viktor' started",
+    performance('23:59:59.000', 59, 60),
+    performance('00:00:14.000', 74, 70, ' worst_gap_bridge_calls=1 worst_gap_bridge_ms=4 worst_gap_query_ms=3'
+      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2'),
+    performance('00:00:29.000', 89, 60),
+  ].join('\n'));
+  await writeFile(join(dir, rpt), [
+    "23:59:01.000 ENTITY (W): Unknown object class 'clutter' stock.p3d",
+    "23:59:02.000 ENTITY (W): Unknown object class 'pond' stock.p3d",
+    '23:59:03.000' + mismatch,
+    "23:59:59.000 ENTITY (W): Unknown object class 'clutter' stock.p3d",
+    " 0:00:00.100 ENTITY (W): Unknown object class 'pond' stock.p3d",
+    "23:59:58.999 ENTITY (W): Unknown object class 'clutter' stock.p3d",
+    ' 0:00:00.150' + mismatch,
+    "00:00:00.200 ENTITY (W): Unknown object class 'pond' stock.p3d",
+    '00:00:00.250' + physicsError,
+    '00:00:00.300' + mismatch,
+    "00:00:31.000 ENTITY (W): Unknown object class 'clutter' stock.p3d",
+    '00:00:31.100' + mismatch,
+  ].join('\n'));
+  await writeFile(join(dir, file), [
+    { type: 'start', pid: 1, serverStart: '2026-11-26T23:59:00+01:00', scriptLog, rpt },
+    { type: 'sample', uptime: 43, privateMiB: 400, players: 0, live: 30, loopbackQueryMs: 4 },
+    { type: 'sample', uptime: 63, privateMiB: 412, players: null, live: 30 },
+    { type: 'sample', uptime: 91, privateMiB: 424, players: 1, live: 30, localClient: true, loopbackQueryMs: 12 },
+    { type: 'end', reason: 'duration' },
+  ].map(value => JSON.stringify(value)).join('\n'));
+  const report = await reportSoak(join(dir, file), dir);
+  assert.equal(report.completed, true);
+  assert.deepEqual(report.terrain.beforeFirstBridge, { clutter: 1, pond: 1 });
+  assert.equal(report.terrain.clutter, 2);
+  assert.equal(report.terrain.pond, 2);
+  assert.equal(report.terrain.peakPerSecond, 2);
+  assert.deepEqual(report.physics, { errors: 3, messageBytes: 2 * (12 + mismatch.length) + 12 + physicsError.length,
+    layerMismatches: 2, beforeFirstBridge: 1, errorCountVsMaxGap: 1,
+    topLayerMismatches: [{ asset: 'dz\\walls\\gate.p3d', originalLayer: 'AI', requestedLayer: 'CHARACTER', count: 2 }] });
+  assert.equal(report.worstWindows[0].physicsErrors, 3);
+  assert.equal(report.timings[0].seconds, 45);
+  assert.equal(report.timings[0].phases.nearby_query.calls, 3);
+  assert.deepEqual(report.timings[0].worstGapWork, {
+    bridgeCalls: 1, bridgeMs: 4, nativeQueryMs: 3, beforeMissionMs: 61, missionParentMs: 2,
+  });
+  assert.deepEqual(report.worstWindows[0].worstGapWork, report.timings[0].worstGapWork);
+  assert.equal(report.loopbackQuery.misses, 1);
+  assert.equal(report.localClientObserved, true);
+  assert.equal(report.memory.privateMiB.change, 24);
+});

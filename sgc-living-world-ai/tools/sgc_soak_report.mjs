@@ -1,0 +1,204 @@
+import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { pathToFileURL } from 'node:url';
+import { readFrameWindows, summarizeFrameWindows } from './sgc_performance_report.mjs';
+
+const dayMs = 86400000;
+const clockOf = line => line.match(/^\s*(\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)/)?.[1];
+
+function logClock(start) {
+  const at = Date.parse(start);
+  const initial = start.match(/T(\d{2}:\d{2}:\d{2}(?:\.\d+)?)/)?.[1];
+  const milliseconds = clock => {
+    const [hour, minute, second] = clock.split(':').map(Number);
+    return (hour * 3600 + minute * 60 + second) * 1000;
+  };
+  if (!Number.isFinite(at) || !initial) throw new Error('Missing dated server start.');
+  const midnight = at - milliseconds(initial);
+  let latest = at;
+  let offset = 0;
+  return clock => {
+    let instant = midnight + offset + milliseconds(clock);
+    if (instant < latest - dayMs / 2) {
+      offset += dayMs;
+      instant += dayMs;
+    } else if (offset && instant > latest + dayMs / 2) {
+      instant -= dayMs;
+    }
+    latest = Math.max(latest, instant);
+    return instant;
+  };
+}
+
+const lines = path => createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+const round = value => Number(value.toFixed(2));
+
+function distribution(values) {
+  const data = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!data.length) return null;
+  const pick = quantile => round(data[Math.ceil(quantile * data.length) - 1]);
+  return { count: data.length, p50: pick(0.50), p95: pick(0.95), max: pick(1), min: round(data[0]) };
+}
+
+function memoryChange(samples, key) {
+  const data = samples.filter(row => Number.isFinite(row[key]));
+  if (data.length < 2) return null;
+  const first = data[0][key];
+  const last = data.at(-1)[key];
+  return { first, last, change: last - first, min: Math.min(...data.map(row => row[key])), max: Math.max(...data.map(row => row[key])) };
+}
+
+function correlate(windows, xKey, yKey) {
+  const points = windows.map(row => [xKey(row), yKey(row)]).filter(pair => pair.every(Number.isFinite));
+  if (points.length < 3) return null;
+  const means = [0, 1].map(column => points.reduce((sum, point) => sum + point[column], 0) / points.length);
+  const centered = points.map(([x, y]) => [x - means[0], y - means[1]]);
+  const cross = centered.reduce((sum, [x, y]) => sum + x * y, 0);
+  const magnitude = [0, 1].map(column => centered.reduce((sum, point) => sum + point[column] ** 2, 0));
+  const divisor = Math.sqrt(magnitude[0] * magnitude[1]);
+  return divisor ? round(cross / divisor) : null;
+}
+
+function windowAt(windows, at) {
+  let first = 0;
+  let last = windows.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (windows[middle].until < at) first = middle + 1;
+    else last = middle;
+  }
+  const window = windows[first];
+  if (window && at > window.from) return window;
+}
+
+export async function reportSoak(path, profilePath) {
+  const raw = await readFile(path, 'utf8');
+  const rows = raw.trim().split(/\r?\n/).filter(Boolean).map(JSON.parse);
+  const start = rows[0];
+  const end = rows.at(-1);
+  const samples = rows.filter(row => row.type === 'sample');
+  const heartbeats = samples.filter(row => Number.isFinite(row.uptime));
+  if (start?.type !== 'start' || heartbeats.length < 2
+    || !/^script_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$/.test(start.scriptLog)
+    || !/^DayZServer_x64_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.RPT$/.test(start.rpt)) {
+    throw new Error('Expected an SGC soak log with at least two bridge heartbeats and matching DayZ log names.');
+  }
+
+  const script = join(profilePath, start.scriptLog);
+  const scriptClock = logClock(start.serverStart);
+  let firstBridge;
+  for await (const line of lines(script)) {
+    const clock = clockOf(line);
+    if (!clock) continue;
+    const at = scriptClock(clock);
+    if (/\[IsuSurvivor\] bridge v[^ ]+ slot '.*' started/.test(line)) { firstBridge = at; break; }
+  }
+
+  const first = heartbeats[0].uptime;
+  const last = heartbeats.at(-1).uptime;
+  const windows = [];
+  const timingClock = logClock(start.serverStart);
+  for await (const frame of readFrameWindows(script)) {
+    if (frame.end > last) break;
+    if (!frame.clock) continue;
+    const until = timingClock(frame.clock);
+    if (frame.end - frame.seconds < first) continue;
+    windows.push({ ...frame, until, from: until - frame.seconds * 1000, clutter: 0, pond: 0, physicsErrors: 0 });
+  }
+  const terrain = { clutter: 0, pond: 0, messageBytes: 0, peakPerSecond: 0,
+    beforeFirstBridge: firstBridge === undefined ? null : { clutter: 0, pond: 0 }, firstWarning: null };
+  const physics = { errors: 0, messageBytes: 0, layerMismatches: 0, beforeFirstBridge: firstBridge === undefined ? null : 0 };
+  const mismatchCounts = new Map();
+  const rptClock = logClock(start.serverStart);
+  const warningSeconds = new Map();
+  const lastRelevantLogTime = (windows.at(-1)?.until ?? Date.parse(heartbeats.at(-1).at)) + 60000;
+  for await (const line of lines(join(profilePath, start.rpt))) {
+    const clock = clockOf(line);
+    if (!clock) continue;
+    const at = rptClock(clock);
+    if (at > lastRelevantLogTime) break;
+    const match = line.match(/Unknown object class '(clutter|pond)'/i);
+    if (/\bPHYSICS\s+\(E\):/.test(line)) {
+      if (at < firstBridge) physics.beforeFirstBridge++;
+      const window = windowAt(windows, at);
+      if (!window) continue;
+      physics.errors++;
+      physics.messageBytes += Buffer.byteLength(line);
+      window.physicsErrors++;
+      const mismatch = line.match(/LODShape: '([^']+)' was instanced with interaction layer '([^']+)'.+attempt to load it with '([^']+)'/);
+      if (mismatch) {
+        const [, asset, originalLayer, requestedLayer] = mismatch;
+        const key = JSON.stringify([asset, originalLayer, requestedLayer]);
+        if (!mismatchCounts.has(key)) mismatchCounts.set(key, { asset, originalLayer, requestedLayer, count: 0 });
+        mismatchCounts.get(key).count++;
+        physics.layerMismatches++;
+      }
+      continue;
+    }
+    if (!match) continue;
+    const type = match[1].toLowerCase();
+    terrain.firstWarning ??= new Date(at).toISOString();
+    if (at < firstBridge) terrain.beforeFirstBridge[type]++;
+    const window = windowAt(windows, at);
+    if (!window) continue;
+    terrain[type]++;
+    terrain.messageBytes += Buffer.byteLength(line);
+    window[type]++;
+    const second = Math.floor(at / 1000);
+    const count = (warningSeconds.get(second) ?? 0) + 1;
+    warningSeconds.set(second, count);
+    terrain.peakPerSecond = Math.max(terrain.peakPerSecond, count);
+  }
+
+  const blocks = [];
+  for (let from = first; from < last; from += 300) {
+    const until = Math.min(last, from + 300);
+    const subset = windows.filter(window => window.end > from && window.end <= until);
+    const readings = heartbeats.filter(row => row.uptime >= from && row.uptime <= until);
+    blocks.push({ from, until, samples: readings.length, privateMiB: memoryChange(readings, 'privateMiB'),
+      warningCount: subset.reduce((sum, row) => sum + row.clutter + row.pond, 0), timings: await summarizeFrameWindows(subset) });
+  }
+  const timings = await summarizeFrameWindows(windows);
+  const worstWindows = [...windows].sort((a, b) => b.maxGapMs - a.maxGapMs).slice(0, 5).map(window => ({
+    until: new Date(window.until).toISOString(), uptime: window.end, maxGapMs: window.maxGapMs, over50: window.over50,
+    maxBridgeBatchMs: window.maxBridgeMsPerFrame, maxNativeQueryMs: window.phases.nearby_query?.[2] ?? null,
+    ...(window.worstGapWork && { worstGapWork: window.worstGapWork }),
+    terrainWarnings: window.clutter + window.pond,
+    physicsErrors: window.physicsErrors,
+  }));
+  const uptimeHours = (last - first) / 3600;
+  const privateMiB = memoryChange(heartbeats, 'privateMiB');
+  const sampledPlayers = samples.filter(row => Number.isInteger(row.players));
+  return {
+    pid: start.pid, pboSha256: start.pboSha256, completed: end.type === 'end' && end.reason === 'duration',
+    reason: end.type === 'end' ? end.reason : 'incomplete_capture', samples: samples.length, firstUptime: first, lastUptime: last,
+    roster: distribution(samples.map(row => row.live)), humanPlayers: distribution(sampledPlayers.map(row => row.players)),
+    localClientObserved: samples.some(row => row.localClient), diagnosticObserved: samples.some(row => row.diagnostic),
+    reuseMs: [...new Set(windows.map(row => row.nearbyReuseMs))],
+    memory: { privateMiB, workingMiB: memoryChange(samples, 'workingMiB'), privateMiBPerHour: privateMiB ? round(privateMiB.change / uptimeHours) : null,
+      committedMiB: memoryChange(samples, 'committedMiB'), availableMiB: distribution(samples.map(row => row.availableMiB)) },
+    io: { hardFaultReadOperationsPerSecond: distribution(samples.map(row => row.pageReadsPerSecond)),
+      readsPerSecond: distribution(samples.map(row => row.diskReadsPerSecond)), writesPerSecond: distribution(samples.map(row => row.diskWritesPerSecond)),
+      readMs: distribution(samples.map(row => row.avgDiskReadMs)), writeMs: distribution(samples.map(row => row.avgDiskWriteMs)),
+      rptBytes: memoryChange(samples, 'rptBytes'), errorBytes: memoryChange(samples, 'errorBytes') },
+    cpu: { serverCores: distribution(samples.map(row => row.serverCores)),
+      hottestThreadCores: distribution(samples.map(row => row.busyThreads?.[0]?.cores)) },
+    loopbackQuery: { replies: sampledPlayers.length, misses: samples.length - sampledPlayers.length,
+      latencyMs: distribution(samples.map(row => row.loopbackQueryMs)) },
+    collectorMs: distribution(samples.map(row => row.collectorMs)),
+    terrain: { ...terrain, firstBridge: firstBridge === undefined ? null : new Date(firstBridge).toISOString(),
+      warningCountVsMaxGap: correlate(windows, row => row.clutter + row.pond, row => row.maxGapMs),
+      nativeQueryTimeVsMaxGap: correlate(windows, row => row.phases.nearby_query?.[1], row => row.maxGapMs) },
+    physics: { ...physics, topLayerMismatches: [...mismatchCounts.values()].sort((a, b) => b.count - a.count).slice(0, 5),
+      errorCountVsMaxGap: correlate(windows, row => row.physicsErrors, row => row.maxGapMs) },
+    timings, worstWindows, blocks,
+  };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , path, profilePath] = process.argv;
+  if (!path || !profilePath) throw new Error('Usage: node tools/sgc_soak_report.mjs <soak.jsonl> <dayz-profiles-directory>');
+  console.log(JSON.stringify(await reportSoak(path, profilePath), null, 2));
+}

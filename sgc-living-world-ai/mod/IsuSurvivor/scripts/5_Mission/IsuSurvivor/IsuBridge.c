@@ -52,6 +52,8 @@ class IsuBridge
 	private int m_Seq;
 	private int m_ChatSeq;
 	private eAIBase m_SgcNearbyBody;
+	private eAIBase m_SgcLodBody;
+	private ref SgcLodSlot m_SgcLodSlot;
 	private ref array<ref IsuEntityInfo> m_SgcNearbyCache;
 	private float m_SgcNearbyAt;
 	private vector m_SgcNearbyPosition;
@@ -8583,9 +8585,27 @@ class IsuBridge
 	private void ObserveNearby(IsuState state, vector position)
 	{
 		int limit = SgcPerformance.NearbyReuseMs();
+		bool urgent = !state.npc.alive || state.npc.fighting || state.npc.bleeding || state.npc.unconscious;
+		if (SgcSimulationLod.Enabled() && (SgcWorldSlot() || m_Id == "viktor" || m_Id == "birgit" || m_Id == "hanna"))
+		{
+			if (!m_SgcLodSlot || m_SgcLodBody != m_Npc)
+			{
+				m_SgcLodSlot = new SgcLodSlot();
+				m_SgcLodBody = m_Npc;
+			}
+			bool criticalVitals = state.npc.water < 1800 || state.npc.energy < 1800 || state.npc.health < 65;
+			bool transaction = m_SideCmdStatus == "running" || (m_CmdStatus == "running" && m_CmdAction != "move_to");
+			bool protectedWork = urgent || criticalVitals || transaction || state.npc.following || state.npc.in_vehicle;
+			limit = SgcSimulationLod.ObservationReuse(m_SgcLodSlot, position, state.uptime, protectedWork, state.npc);
+		}
+		else if (m_SgcLodSlot)
+		{
+			m_SgcLodSlot = null;
+			m_SgcLodBody = null;
+		}
+
 		float age = (state.uptime - m_SgcNearbyAt) * 1000.0;
 		bool valid = limit > 0 && m_SgcNearbyCache && m_SgcNearbyBody == m_Npc && age >= 0 && age < limit;
-		bool urgent = !state.npc.alive || state.npc.fighting || state.npc.bleeding || state.npc.unconscious;
 		bool vitalChange = state.npc.health < m_SgcNearbyHealth || state.npc.water < 1800 || state.npc.energy < 1800;
 		bool sameCommand = m_SgcNearbyCommand == m_CmdId && m_SgcNearbyCommandStatus == m_CmdStatus;
 		bool sameSideCommand = m_SgcNearbySideCommand == m_SideCmdId && m_SgcNearbySideCommandStatus == m_SideCmdStatus;

@@ -1,0 +1,13 @@
+{
+  "Version": 1,
+  "FrameSampleSeconds": 15,
+  "StaggerBridgeTicks": true,
+  "NearbyReuseMs": 0,
+  "MeasureMissionDispatch": false,
+  "LodEnabled": false,
+  "LodFullMeters": 500,
+  "LodVirtualMeters": 1500,
+  "LodHysteresisMeters": 150,
+  "LodQuietSeconds": 8,
+  "LodNearbyReuseMs": 2800
+}

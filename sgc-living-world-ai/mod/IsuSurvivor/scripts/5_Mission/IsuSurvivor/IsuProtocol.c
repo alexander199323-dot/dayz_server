@@ -31,6 +31,8 @@ class IsuNpcState
 {
 	string sgc_faction;
 	string sgc_team;
+	int sgc_lod_tier;
+	bool sgc_lod_virtual_candidate;
 	bool spawned;
 	bool alive;
 	string classname;

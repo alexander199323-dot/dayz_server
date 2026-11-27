@@ -34,10 +34,17 @@ modded class MissionServer
 
 	override void OnUpdate(float timeslice)
 	{
+		bool measureDispatch = SgcPerformance.MeasureMissionDispatch();
+		float missionEntry = -1.0;
+		float parentFinished = -1.0;
+		if (measureDispatch)
+			missionEntry = GetGame().GetTickTime();
 		super.OnUpdate(timeslice);
+		if (measureDispatch)
+			parentFinished = GetGame().GetTickTime();
 		if (SgcPerformance.StaggerBridgeTicks())
 			IsuBridge.SgcRunBridgeSchedule();
-		SgcPerformance.RecordFrame(timeslice);
+		SgcPerformance.RecordFrame(timeslice, missionEntry, parentFinished);
 	}
 
 	override void OnEvent(EventType eventTypeId, Param params)

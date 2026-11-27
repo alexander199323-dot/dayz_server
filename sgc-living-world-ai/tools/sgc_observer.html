@@ -223,6 +223,8 @@
       selected.live ? 'Aktiv' : selected.fresh ? 'Ej aktiv' : 'Inaktuell position',
       selected.team, selected.position && Math.round(selected.position.x) + ' / ' + Math.round(selected.position.z),
       selected.fighting ? 'I strid' : null, selected.bleeding ? 'Blöder' : null,
+      selected.simulation?.distancePolicy ? (selected.simulation.tier === 'reduced' ? 'Reducerad observation' : 'Full observation') : null,
+      selected.simulation?.observationAgeMs > 0 ? 'Observation ' + selected.simulation.observationAgeMs + ' ms gammal' : null,
     ].filter(Boolean).join(' · ') : 'Välj på kartan eller i listan.';
     renderProfile(selected);
     elements.activity.replaceChildren(...(selected?.history ?? []).map(entry => {
@@ -259,8 +261,10 @@
       const data = await response.json();
       agents = data.agents;
       projects = data.projects;
+      const simulation = data.population.simulation;
       elements['world-summary'].textContent = [data.population.clans + ' aktiva klaner',
-        data.population.settlements + ' bekräftade högkvarter', data.population.expeditions + ' aktiva byggplaner'].join(' · ');
+        data.population.settlements + ' bekräftade högkvarter', data.population.expeditions + ' aktiva byggplaner',
+        simulation?.reduced > 0 ? simulation.reduced + ' med reducerad observation' : null].filter(Boolean).join(' · ');
       const metrics = data.metrics;
       elements.metrics.textContent = metrics ? [
         'Senaste ' + Math.round(metrics.windowMs / 1000) + ' s',

@@ -30,7 +30,7 @@ async function sample() {
     const path = new URL(filename, directory);
     try {
       const [file, metadata] = await Promise.all([readFile(path, 'utf8'), stat(path)]);
-      const { npc, command, seq, inventory } = JSON.parse(file.replace(/^\uFEFF/, ''));
+      const { npc, command, seq, inventory, nearby_age_ms: observationAgeMs } = JSON.parse(file.replace(/^\uFEFF/, ''));
       if (!npc?.name) return null;
       const slot = filename.slice(6, -5);
       const optional = prefix => readFile(new URL(prefix + slot + '.json', directory), 'utf8')
@@ -60,6 +60,12 @@ async function sample() {
       tracks.set(slot, track);
       return {
         slot, name: npc.name, team: npc.sgc_team, faction: npc.sgc_faction, live, fresh, position, seq,
+        simulation: live ? {
+          tier: npc.sgc_lod_tier === 2 ? 'reduced' : 'full',
+          distancePolicy: npc.sgc_lod_tier === 1 || npc.sgc_lod_tier === 2,
+          virtualCandidate: Boolean(npc.sgc_lod_virtual_candidate),
+          observationAgeMs: Number.isFinite(observationAgeMs) ? observationAgeMs : 0,
+        } : null,
         health: npc.health, energy: npc.energy, hydration: npc.water, profile: agentProfile(slot),
         decision: decision?.id === command?.id ? decision : null,
         memory: memory?.recent?.slice(-6) ?? [], headquarters: memory?.headquarters ?? null,
@@ -127,8 +133,13 @@ const server = createServer((request, response) => {
   } else if (request.url === '/api/agents') {
     response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     const live = agents.filter(agent => agent.live);
+    const reduced = live.filter(agent => agent.simulation?.tier === 'reduced').length;
     const population = {
       active: live.length,
+      simulation: {
+        physical: live.length, full: live.length - reduced, reduced, virtual: 0,
+        virtualCandidates: live.filter(agent => agent.simulation?.virtualCandidate).length,
+      },
       deceased: agents.filter(agent => agent.fresh && agent.command && !agent.live && agent.health === 0).length,
       factions: [...new Set(live.map(agent => agent.faction).filter(Boolean))],
       settlements: projects.filter(project => project.confirmedConstruction.some(step => step.kind === 'headquarters')).length,

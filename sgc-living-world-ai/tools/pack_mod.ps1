@@ -29,9 +29,18 @@ if (-not (Test-Path $ab)) {
 }
 
 Write-Host "Packing $src -> $out"
-& $ab $src $out -clear -packonly "-toolsDirectory=$DayZToolsDir" "-include=$include" "-prefix=$ModName"
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "AddonBuilder failed with exit code $LASTEXITCODE. Use the GUI fallback (README, 'Mod packen')."
+$previousErrorAction = $ErrorActionPreference
+try {
+    # Windows PowerShell can surface AddonBuilder's Steam diagnostics as error
+    # records when stderr is redirected. The native exit code defines success.
+    $ErrorActionPreference = 'Continue'
+    & $ab $src $out -clear -packonly "-toolsDirectory=$DayZToolsDir" "-include=$include" "-prefix=$ModName"
+    $packExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $previousErrorAction
+}
+if ($packExitCode -ne 0) {
+    Write-Error "AddonBuilder failed with exit code $packExitCode. Use the GUI fallback (README, 'Mod packen')."
     exit 1
 }
 

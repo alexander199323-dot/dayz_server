@@ -30,6 +30,16 @@ Use the reviewed PresentMon 2.6.0 x64 binary from Intel under `build/sgc-present
 
 A three-second trace successfully started and stopped with the headless server selected, which rendered no frames. The parser passed two synthetic swap-chain, timing and process-selection tests. The PowerShell wrapper reproduced a known 62 ms gap from a fixture. A synchronized gameplay capture remains pending.
 
+## Extended server capture
+
+From the SGC checkout, run `tools/measure_sgc_soak.ps1 -Seconds 1800 -IntervalSeconds 20`. The recorder follows one production PID and writes to `build/sgc-soak/`. It samples private memory and working set, host commitment and paging, per-thread CPU time, disk counters, roster, local client presence and loopback game-query latency. It records a terminal event on completion or process change. Each capture includes the loaded package's on-disk SHA-256 and the relevant log names.
+
+Pass the emitted capture path to `node tools/sgc_soak_report.mjs <capture.jsonl> ../profiles` to align complete mission-frame windows with clutter and pond warnings and engine physics errors. The report breaks the capture into five-minute blocks, groups physics layer mismatches by model, and counts events before the bridge starts. Correlations describe events in the same timing windows. The game-query measurements cover the loopback Steam query endpoint.
+
+When testing the staged package, `MeasureMissionDispatch` in the performance settings adds two clock reads per mission update. It defaults to false and is read at mission startup. With it enabled, the worst update records the interval from the previous sample until entry into this mod's mission callback and the time in the parent mission callback. The first interval can contain native simulation, logging, and time waiting to be scheduled. It cannot identify the engine call stack. Keep this extra timing to controlled trials and report its setting with the measurements.
+
+`tools/measure_sgc_memory_map.ps1` returns totals for committed and reserved memory by region type and size band. It queries memory-region metadata through Windows, so it can distinguish growing private commitment from additional mapped regions. The aggregate does not identify allocation call stacks. [Windows VirtualQueryEx](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualqueryex)
+
 ## Codex recovery after usage resets
 
 The installed VS Code extension ships Codex CLI `0.171.0-alpha.13.2`. Its generated app-server schema exposes a `usageLimited` goal state, idle and active thread status, and account rate-limit windows. The official goal methods can read and update a stored goal. The documented update takes a desired state and has no condition that checks the prior state atomically. CLI and SDK resume existing threads. A supported way for an external worker to attach to this existing Work session and resume its goal only while it remains usage-limited after a reset remains unverified. A separate runner could race an active session or an intentional pause. [App-server protocol](https://learn.chatgpt.com/docs/app-server) [Codex SDK](https://learn.chatgpt.com/docs/codex-sdk) [Codex Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex)
