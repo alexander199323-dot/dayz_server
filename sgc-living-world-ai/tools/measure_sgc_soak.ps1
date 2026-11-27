@@ -66,6 +66,13 @@ function Read-OptionalCounters([string]$Class, [string]$Filter) {
     } catch { return $null }
 }
 
+function Read-SharedLength([string]$Path) {
+    try {
+        $file = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        try { return $file.Length } finally { $file.Dispose() }
+    } catch { return $null }
+}
+
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $previous = $null
 $samples = 0
@@ -93,8 +100,8 @@ try {
         $heartbeat = $null
         try { $population = (Invoke-RestMethod "http://127.0.0.1:$ObserverPort/api/agents" -TimeoutSec 2).population } catch {}
         try { $heartbeat = Get-Content -LiteralPath (Join-Path $bridge 'state_viktor.json') -Raw | ConvertFrom-Json } catch {}
-        $rpt = Get-Item -LiteralPath (Join-Path $profile "DayZServer_x64_$stamp.RPT") -ErrorAction SilentlyContinue
-        $errorLog = Get-Item -LiteralPath (Join-Path $profile "error_$stamp.log") -ErrorAction SilentlyContinue
+        $rptBytes = Read-SharedLength (Join-Path $profile "DayZServer_x64_$stamp.RPT")
+        $errorBytes = Read-SharedLength (Join-Path $profile "error_$stamp.log")
         $cpu = $current.TotalProcessorTime.TotalSeconds
         $cores = $null
         $hot = @()
@@ -126,7 +133,7 @@ try {
             committedMiB = $committed
             pageReadsPerSecond = $memory.PageReadsPersec; pagesInPerSecond = $memory.PagesInputPersec
             diskReadsPerSecond = $diskReads; diskWritesPerSecond = $diskWrites; avgDiskReadMs = $readMs; avgDiskWriteMs = $writeMs
-            diskQueue = $disk.CurrentDiskQueueLength; rptBytes = $rpt.Length; errorBytes = $errorLog.Length
+            diskQueue = $disk.CurrentDiskQueueLength; rptBytes = $rptBytes; errorBytes = $errorBytes
             live = $population.active; clans = $population.clans; expeditions = $population.expeditions
             players = $query.players; loopbackQueryMs = $query.latencyMs
             localClient = [bool](Get-Process DayZ_x64 -ErrorAction SilentlyContinue)
@@ -143,7 +150,7 @@ try {
     throw
 } finally {
     try {
-        Write-Record ([ordered]@{ type = 'end'; reason = $reason; samples = $samples; elapsed = [math]::Round($clock.Elapsed.TotalSeconds, 3) })
+        Write-Record ([ordered]@{ type = 'end'; at = [DateTimeOffset]::Now.ToString('o'); reason = $reason; samples = $samples; elapsed = [math]::Round($clock.Elapsed.TotalSeconds, 3) })
     } finally { $writer.Dispose() }
 }
 

@@ -27,6 +27,7 @@ Build autonomous DayZ survivors that explore and loot, gather and craft, build a
 - The server bridge supports staggered slots through `IsuSurvivor/sgc_performance.json` in the active profile. Keep action verification and survival checks at their existing cadence when profiling other workloads. Use the milestone ledger to distinguish isolated controls, live server measurements and gameplay-client evidence.
 - Use `tools/measure_sgc_soak.ps1` and `tools/sgc_soak_report.mjs` to compare long-running memory, warning, and mission-frame behavior within the same server process. Use the client frame capture during a reproducible gameplay session. Confirm the roster, player count and package revision for both sides of a performance comparison.
 - Compare timing windows at similar process ages. A clean startup or a short idle sample can miss a periodic stall that appears much later. Record whether the bridge and native query were slow in the same update. Preserve terrain and physics errors for correlation.
+- Follow each capture by process identity. After an unexpected exit, preserve the interrupted sample, verify the new roster and resume with a separate capture. Keep crash dumps and raw operating system traces local.
 - Keep distance-based observation reduction opt-in. Treat distant eligibility as diagnostic data until physical suspension, save verification and restoration have passed isolated lifecycle tests. Keep combat, urgent survival and native transactions on current server state.
 
 

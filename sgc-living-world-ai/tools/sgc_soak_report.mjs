@@ -87,15 +87,6 @@ export async function reportSoak(path, profilePath) {
   }
 
   const script = join(profilePath, start.scriptLog);
-  const scriptClock = logClock(start.serverStart);
-  let firstBridge;
-  for await (const line of lines(script)) {
-    const clock = clockOf(line);
-    if (!clock) continue;
-    const at = scriptClock(clock);
-    if (/\[IsuSurvivor\] bridge v[^ ]+ slot '.*' started/.test(line)) { firstBridge = at; break; }
-  }
-
   const first = heartbeats[0].uptime;
   const last = heartbeats.at(-1).uptime;
   const windows = [];
@@ -105,7 +96,26 @@ export async function reportSoak(path, profilePath) {
     if (!frame.clock) continue;
     const until = timingClock(frame.clock);
     if (frame.end - frame.seconds < first) continue;
-    windows.push({ ...frame, until, from: until - frame.seconds * 1000, clutter: 0, pond: 0, physicsErrors: 0 });
+    windows.push({ ...frame, until, from: until - frame.seconds * 1000, clutter: 0, pond: 0, physicsErrors: 0,
+      storageHitches: { count: 0, totalMs: 0, maxMs: 0 } });
+  }
+
+  const lastRelevantLogTime = (windows.at(-1)?.until ?? Date.parse(heartbeats.at(-1).at)) + 60000;
+  const scriptClock = logClock(start.serverStart);
+  let firstBridge;
+  for await (const line of lines(script)) {
+    const clock = clockOf(line);
+    if (!clock) continue;
+    const at = scriptClock(clock);
+    if (at > lastRelevantLogTime) break;
+    if (firstBridge === undefined && /\[IsuSurvivor\] bridge v[^ ]+ slot '.*' started/.test(line)) firstBridge = at;
+    const ms = Number(line.match(/\[ExpansionEntityStorage\] HITCH: ([\d.]+)ms/)?.[1]);
+    if (!Number.isFinite(ms)) continue;
+    const window = windowAt(windows, at);
+    if (!window) continue;
+    window.storageHitches.count++;
+    window.storageHitches.totalMs += ms;
+    window.storageHitches.maxMs = Math.max(window.storageHitches.maxMs, ms);
   }
   const terrain = { clutter: 0, pond: 0, messageBytes: 0, peakPerSecond: 0,
     beforeFirstBridge: firstBridge === undefined ? null : { clutter: 0, pond: 0 }, firstWarning: null };
@@ -113,7 +123,6 @@ export async function reportSoak(path, profilePath) {
   const mismatchCounts = new Map();
   const rptClock = logClock(start.serverStart);
   const warningSeconds = new Map();
-  const lastRelevantLogTime = (windows.at(-1)?.until ?? Date.parse(heartbeats.at(-1).at)) + 60000;
   for await (const line of lines(join(profilePath, start.rpt))) {
     const clock = clockOf(line);
     if (!clock) continue;
@@ -161,12 +170,18 @@ export async function reportSoak(path, profilePath) {
       warningCount: subset.reduce((sum, row) => sum + row.clutter + row.pond, 0), timings: await summarizeFrameWindows(subset) });
   }
   const timings = await summarizeFrameWindows(windows);
+  const storage = windows.reduce((total, { storageHitches }) => ({
+    count: total.count + storageHitches.count,
+    totalMs: total.totalMs + storageHitches.totalMs,
+    maxMs: Math.max(total.maxMs, storageHitches.maxMs),
+  }), { count: 0, totalMs: 0, maxMs: 0 });
   const worstWindows = [...windows].sort((a, b) => b.maxGapMs - a.maxGapMs).slice(0, 5).map(window => ({
     until: new Date(window.until).toISOString(), uptime: window.end, maxGapMs: window.maxGapMs, over50: window.over50,
     maxBridgeBatchMs: window.maxBridgeMsPerFrame, maxNativeQueryMs: window.phases.nearby_query?.[2] ?? null,
     ...(window.worstGapWork && { worstGapWork: window.worstGapWork }),
     terrainWarnings: window.clutter + window.pond,
     physicsErrors: window.physicsErrors,
+    expansionStorageHitches: window.storageHitches.count,
   }));
   const uptimeHours = (last - first) / 3600;
   const privateMiB = memoryChange(heartbeats, 'privateMiB');
@@ -193,6 +208,8 @@ export async function reportSoak(path, profilePath) {
       nativeQueryTimeVsMaxGap: correlate(windows, row => row.phases.nearby_query?.[1], row => row.maxGapMs) },
     physics: { ...physics, topLayerMismatches: [...mismatchCounts.values()].sort((a, b) => b.count - a.count).slice(0, 5),
       errorCountVsMaxGap: correlate(windows, row => row.physicsErrors, row => row.maxGapMs) },
+    expansionStorage: { ...storage, totalMs: round(storage.totalMs), maxMs: round(storage.maxMs),
+      hitchCountVsMaxGap: correlate(windows, row => row.storageHitches.count, row => row.maxGapMs) },
     timings, worstWindows, blocks,
   };
 }

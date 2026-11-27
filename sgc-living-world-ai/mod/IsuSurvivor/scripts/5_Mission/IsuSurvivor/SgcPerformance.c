@@ -21,7 +21,8 @@ class SgcPerformance
 	static const int SNAPSHOT = 3;
 	static const int BRIDGE_TICK = 4;
 	static const int NEARBY_QUERY = 5;
-	private static const int PHASES = 6;
+	static const int CHECKPOINT = 6;
+	private static const int PHASES = 7;
 	private static const int LAST_BUCKET_MS = 250;
 	private static const string SETTINGS_FILE = "$profile:IsuSurvivor/sgc_performance.json";
 
@@ -200,7 +201,7 @@ class SgcPerformance
 	private static void Report(float now)
 	{
 		string phases;
-		array<string> phaseNames = {"update", "inventory", "nearby", "snapshot", "bridge", "nearby_query"};
+		array<string> phaseNames = {"update", "inventory", "nearby", "snapshot", "bridge", "nearby_query", "checkpoint"};
 		for (int phase = 0; phase < PHASES; phase++)
 		{
 			phases += " " + phaseNames[phase] + "=" + s_PhaseCalls[phase].ToString() + "," + s_PhaseTotalMs[phase].ToString() + "," + s_PhaseMaxMs[phase].ToString();

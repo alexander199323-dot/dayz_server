@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const phases = ['update', 'inventory', 'nearby', 'snapshot', 'bridge', 'nearby_query'];
+const phaseFields = [...phases, 'checkpoint'];
 export async function* readFrameWindows(path, first = 0, last = Infinity) {
   for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
     const start = line.indexOf('[SgcPerf] mode=');
@@ -27,7 +28,7 @@ export async function* readFrameWindows(path, first = 0, last = Infinity) {
         }),
       },
       nearbyReuseMs: row.nearby_reuse_ms ? Number(row.nearby_reuse_ms) : null,
-      phases: Object.fromEntries(phases.filter(phase => row[phase]).map(phase => [phase, row[phase].split(',').map(Number)])),
+      phases: Object.fromEntries(phaseFields.filter(phase => row[phase]).map(phase => [phase, row[phase].split(',').map(Number)])),
     };
   }
 }
@@ -56,7 +57,7 @@ export async function summarizeFrameWindows(windows) {
       total.histogram.set(bucket, (total.histogram.get(bucket) ?? 0) + count);
     }
     for (const [phase, [calls, totalMs, maxMs]] of Object.entries(window.phases)) {
-      const summary = total.phases[phase];
+      const summary = total.phases[phase] ??= { calls: 0, totalMs: 0, maxMs: 0 };
       summary.calls += calls;
       summary.totalMs += totalMs;
       summary.maxMs = Math.max(summary.maxMs, maxMs);

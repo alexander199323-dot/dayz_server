@@ -7220,7 +7220,9 @@ class IsuBridge
 		string baseName = SgcPersistenceName();
 		if (!group || group.Count() != 1 || group.GetLeader() != m_Npc || group.m_BaseName != baseName || !group.m_Persist)
 			return;
+		float started = SgcPerformance.Begin();
 		group.Save(true);
+		SgcPerformance.EndPhase(SgcPerformance.CHECKPOINT, started);
 	}
 
 	private string SgcPersistenceName()

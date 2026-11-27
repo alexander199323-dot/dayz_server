@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { reportSoak } from './sgc_soak_report.mjs';
+import { summarizeThreads } from './sgc_thread_window_report.mjs';
 
 test('reconciles a continuous soak across midnight and counts warnings before the bridge starts', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sgc-soak-test-'));
@@ -22,10 +23,15 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   });
   await writeFile(join(dir, scriptLog), [
     "23:59:05.111 SCRIPT : [IsuSurvivor] bridge v0.14-sessionfix slot 'viktor' started",
+    '23:59:08.000 SCRIPT : [ExpansionEntityStorage] HITCH: 100ms',
+    '23:59:55.000 SCRIPT : [ExpansionEntityStorage] HITCH: 16ms',
     performance('23:59:59.000', 59, 60),
+    ' 0:00:04.000 SCRIPT : [ExpansionEntityStorage] HITCH: 13ms',
+    '00:00:12.000 SCRIPT : [ExpansionEntityStorage] HITCH: 18ms',
     performance('00:00:14.000', 74, 70, ' worst_gap_bridge_calls=1 worst_gap_bridge_ms=4 worst_gap_query_ms=3'
-      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2'),
+      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 checkpoint=1,0.5,0.5'),
     performance('00:00:29.000', 89, 60),
+    '00:00:31.000 SCRIPT : [ExpansionEntityStorage] HITCH: 32ms',
   ].join('\n'));
   await writeFile(join(dir, rpt), [
     "23:59:01.000 ENTITY (W): Unknown object class 'clutter' stock.p3d",
@@ -58,8 +64,11 @@ test('reconciles a continuous soak across midnight and counts warnings before th
     layerMismatches: 2, beforeFirstBridge: 1, errorCountVsMaxGap: 1,
     topLayerMismatches: [{ asset: 'dz\\walls\\gate.p3d', originalLayer: 'AI', requestedLayer: 'CHARACTER', count: 2 }] });
   assert.equal(report.worstWindows[0].physicsErrors, 3);
+  assert.deepEqual(report.expansionStorage, { count: 3, totalMs: 47, maxMs: 18, hitchCountVsMaxGap: 0.87 });
+  assert.equal(report.worstWindows[0].expansionStorageHitches, 2);
   assert.equal(report.timings[0].seconds, 45);
   assert.equal(report.timings[0].phases.nearby_query.calls, 3);
+  assert.deepEqual(report.timings[0].phases.checkpoint, { calls: 1, totalMs: 0.5, maxMs: 0.5, meanMs: 0.5 });
   assert.deepEqual(report.timings[0].worstGapWork, {
     bridgeCalls: 1, bridgeMs: 4, nativeQueryMs: 3, beforeMissionMs: 61, missionParentMs: 2,
   });
@@ -67,4 +76,23 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   assert.equal(report.loopbackQuery.misses, 1);
   assert.equal(report.localClientObserved, true);
   assert.equal(report.memory.privateMiB.change, 24);
+});
+
+test('counts observed thread states and uses only adjacent CPU readings', () => {
+  const thread = (id, state, cpuMs, wait = null) => ({ id, state, cpuMs, wait });
+  const sample = (elapsedMs, ...threads) => ({ type: 'sample', elapsedMs, threads });
+  const summary = summarizeThreads([
+    { type: 'start', pid: 20, intervalMs: 100 },
+    sample(0, thread(31, 'Wait', 50, 'UserRequest'), thread(32, 'Running', 150)),
+    sample(180, thread(31, 'Running', 110)),
+    sample(250, thread(31, 'Ready', 120), thread(32, 'Wait', 155, 'ExecutionDelay')),
+    { type: 'end', reason: 'duration' },
+  ]);
+  assert.equal(summary.completed, true);
+  assert.equal(summary.maxSamplerGapMs, 180);
+  assert.equal(summary.samples, 3);
+  assert.deepEqual(summary.threads, [
+    { id: 31, cpuMs: 70, samples: 3, states: { 'Wait:UserRequest': 1, Running: 1, Ready: 1 } },
+    { id: 32, cpuMs: 0, samples: 2, states: { Running: 1, 'Wait:ExecutionDelay': 1 } },
+  ]);
 });
