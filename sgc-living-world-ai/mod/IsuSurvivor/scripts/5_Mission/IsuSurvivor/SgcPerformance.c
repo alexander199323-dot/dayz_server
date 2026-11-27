@@ -6,6 +6,7 @@ class SgcPerformanceSettings
 	int NearbyReuseMs;
 	bool MeasureMissionDispatch;
 	bool MeasureExpansionCe;
+	bool MeasureSnapshotWrite;
 	bool LodEnabled;
 	int LodFullMeters = 500;
 	int LodVirtualMeters = 1500;
@@ -23,7 +24,9 @@ class SgcPerformance
 	static const int BRIDGE_TICK = 4;
 	static const int NEARBY_QUERY = 5;
 	static const int CHECKPOINT = 6;
-	private static const int PHASES = 7;
+	static const int SNAPSHOT_JSON = 7;
+	static const int SNAPSHOT_IO = 8;
+	private static const int PHASES = 9;
 	private static const int LAST_BUCKET_MS = 250;
 	private static const string SETTINGS_FILE = "$profile:IsuSurvivor/sgc_performance.json";
 
@@ -31,6 +34,7 @@ class SgcPerformance
 	private static int s_NearbyReuseMs;
 	private static int s_WindowSeconds;
 	private static bool s_MeasureMissionDispatch;
+	private static bool s_MeasureSnapshotWrite;
 	private static float s_WindowStarted;
 	private static float s_LastFrame = -1;
 	private static int s_Frames;
@@ -45,11 +49,18 @@ class SgcPerformance
 	private static bool s_MaxGapCeMeasured;
 	private static int s_MaxGapCeCalls;
 	private static float s_MaxGapCeMs;
+	private static bool s_MaxGapSnapshotMeasured;
+	private static float s_MaxGapSnapshotMs;
+	private static float s_MaxGapSnapshotJsonMs;
+	private static float s_MaxGapSnapshotIoMs;
 	private static float s_MaxTimesliceMs;
 	private static int s_BridgeCallsThisFrame;
 	private static int s_MaxBridgeCallsPerFrame;
 	private static float s_BridgeMsThisFrame;
 	private static float s_QueryMsThisFrame;
+	private static float s_SnapshotMsThisFrame;
+	private static float s_SnapshotJsonMsThisFrame;
+	private static float s_SnapshotIoMsThisFrame;
 	private static float s_MaxBridgeMsPerFrame;
 	private static ref array<int> s_FrameBuckets = new array<int>();
 	private static ref array<int> s_PhaseCalls = new array<int>();
@@ -80,6 +91,7 @@ class SgcPerformance
 			return;
 
 		s_MeasureMissionDispatch = settings.MeasureMissionDispatch;
+		s_MeasureSnapshotWrite = settings.MeasureSnapshotWrite;
 		SgcExpansionCeTiming.Configure(settings.MeasureExpansionCe);
 		for (int bucket = 0; bucket <= LAST_BUCKET_MS; bucket++)
 			s_FrameBuckets.Insert(0);
@@ -107,6 +119,11 @@ class SgcPerformance
 		return s_MeasureMissionDispatch;
 	}
 
+	static bool MeasureSnapshotWrite()
+	{
+		return s_MeasureSnapshotWrite;
+	}
+
 	private static void RefreshNearbySettings()
 	{
 		SgcPerformanceSettings settings;
@@ -115,6 +132,10 @@ class SgcPerformance
 			return;
 
 		s_MeasureMissionDispatch = s_WindowSeconds > 0 && settings.MeasureMissionDispatch;
+		bool snapshotTiming = s_WindowSeconds > 0 && settings.MeasureSnapshotWrite;
+		if (s_MeasureSnapshotWrite != snapshotTiming)
+			ResetSnapshotFrame();
+		s_MeasureSnapshotWrite = snapshotTiming;
 		SgcExpansionCeTiming.Configure(s_WindowSeconds > 0 && settings.MeasureExpansionCe);
 		SgcSimulationLod.Configure(settings);
 		int interval = Math.Clamp(settings.NearbyReuseMs, 0, 4000);
@@ -151,7 +172,23 @@ class SgcPerformance
 		{
 			s_QueryMsThisFrame += duration;
 		}
+		else if (s_MeasureSnapshotWrite)
+		{
+			if (phase == SNAPSHOT)
+				s_SnapshotMsThisFrame += duration;
+			else if (phase == SNAPSHOT_JSON)
+				s_SnapshotJsonMsThisFrame += duration;
+			else if (phase == SNAPSHOT_IO)
+				s_SnapshotIoMsThisFrame += duration;
+		}
 		return now;
+	}
+
+	private static void ResetSnapshotFrame()
+	{
+		s_SnapshotMsThisFrame = 0.0;
+		s_SnapshotJsonMsThisFrame = 0.0;
+		s_SnapshotIoMsThisFrame = 0.0;
 	}
 
 	static void RecordFrame(float timeslice, float missionEntry, float parentFinished)
@@ -167,6 +204,7 @@ class SgcPerformance
 			s_BridgeCallsThisFrame = 0;
 			s_BridgeMsThisFrame = 0;
 			s_QueryMsThisFrame = 0;
+			ResetSnapshotFrame();
 			SgcExpansionCeTiming.ResetFrame();
 			SgcExpansionCeTiming.ResetWindow();
 			return;
@@ -188,6 +226,13 @@ class SgcPerformance
 			s_MaxGapBridgeCalls = s_BridgeCallsThisFrame;
 			s_MaxGapBridgeMs = s_BridgeMsThisFrame;
 			s_MaxGapQueryMs = s_QueryMsThisFrame;
+			s_MaxGapSnapshotMeasured = s_MeasureSnapshotWrite;
+			if (s_MaxGapSnapshotMeasured)
+			{
+				s_MaxGapSnapshotMs = s_SnapshotMsThisFrame;
+				s_MaxGapSnapshotJsonMs = s_SnapshotJsonMsThisFrame;
+				s_MaxGapSnapshotIoMs = s_SnapshotIoMsThisFrame;
+			}
 			s_MaxGapCeMeasured = SgcExpansionCeTiming.Enabled;
 			if (s_MaxGapCeMeasured)
 			{
@@ -208,6 +253,8 @@ class SgcPerformance
 		s_BridgeCallsThisFrame = 0;
 		s_BridgeMsThisFrame = 0;
 		s_QueryMsThisFrame = 0;
+		if (s_MeasureSnapshotWrite)
+			ResetSnapshotFrame();
 		if (SgcExpansionCeTiming.Enabled)
 			SgcExpansionCeTiming.ResetFrame();
 
@@ -218,9 +265,11 @@ class SgcPerformance
 	private static void Report(float now)
 	{
 		string phases;
-		array<string> phaseNames = {"update", "inventory", "nearby", "snapshot", "bridge", "nearby_query", "checkpoint"};
+		array<string> phaseNames = {"update", "inventory", "nearby", "snapshot", "bridge", "nearby_query", "checkpoint", "snapshot_json", "snapshot_io"};
 		for (int phase = 0; phase < PHASES; phase++)
 		{
+			if (phase >= SNAPSHOT_JSON && s_PhaseCalls[phase] == 0 && !s_MeasureSnapshotWrite)
+				continue;
 			phases += " " + phaseNames[phase] + "=" + s_PhaseCalls[phase].ToString() + "," + s_PhaseTotalMs[phase].ToString() + "," + s_PhaseMaxMs[phase].ToString();
 			s_PhaseCalls[phase] = 0;
 			s_PhaseTotalMs[phase] = 0;
@@ -255,6 +304,8 @@ class SgcPerformance
 			gapWork += " worst_gap_before_mission_ms=" + s_MaxGapBeforeMissionMs.ToString() + " worst_gap_mission_parent_ms=" + s_MaxGapParentMs.ToString();
 		if (s_MaxGapCeMeasured)
 			gapWork += " worst_gap_expansion_ce_calls=" + s_MaxGapCeCalls.ToString() + " worst_gap_expansion_ce_ms=" + s_MaxGapCeMs.ToString();
+		if (s_MaxGapSnapshotMeasured)
+			gapWork += " worst_gap_snapshot_ms=" + s_MaxGapSnapshotMs.ToString() + " worst_gap_snapshot_json_ms=" + s_MaxGapSnapshotJsonMs.ToString() + " worst_gap_snapshot_io_ms=" + s_MaxGapSnapshotIoMs.ToString();
 		string window = "[SgcPerf] mode=" + mode + " uptime=" + now.ToString() + " seconds=" + seconds.ToString();
 		window += " frames=" + s_Frames.ToString() + " over50=" + s_FramesOver50Ms.ToString() + " over100=" + s_FramesOver100Ms.ToString();
 		window += " max_gap_ms=" + s_MaxGapMs.ToString() + " max_timeslice_ms=" + s_MaxTimesliceMs.ToString();
@@ -274,6 +325,7 @@ class SgcPerformance
 		s_MaxGapCeMeasured = false;
 		s_MaxGapCeCalls = 0;
 		s_MaxGapCeMs = 0.0;
+		s_MaxGapSnapshotMeasured = false;
 		s_MaxTimesliceMs = 0;
 		s_MaxBridgeCallsPerFrame = 0;
 		s_MaxBridgeMsPerFrame = 0;

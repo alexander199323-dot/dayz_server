@@ -30,7 +30,9 @@ test('reconciles a continuous soak across midnight and counts warnings before th
     '00:00:12.000 SCRIPT : [ExpansionEntityStorage] HITCH: 18ms',
     performance('00:00:14.000', 74, 70, ' worst_gap_bridge_calls=1 worst_gap_bridge_ms=4 worst_gap_query_ms=3'
       + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 checkpoint=1,0.5,0.5'
-      + ' worst_gap_expansion_ce_calls=2 worst_gap_expansion_ce_ms=8 expansion_ce=3,12,7'),
+      + ' worst_gap_expansion_ce_calls=2 worst_gap_expansion_ce_ms=8 expansion_ce=3,12,7'
+      + ' worst_gap_snapshot_ms=1 worst_gap_snapshot_json_ms=0.4 worst_gap_snapshot_io_ms=0.6'
+      + ' snapshot_json=1,0.4,0.4 snapshot_io=1,0.6,0.6'),
     performance('00:00:29.000', 89, 60),
     '00:00:31.000 SCRIPT : [ExpansionEntityStorage] HITCH: 32ms',
   ].join('\n'));
@@ -74,9 +76,11 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   assert.equal(report.timings[0].phases.nearby_query.calls, 3);
   assert.deepEqual(report.timings[0].phases.checkpoint, { calls: 1, totalMs: 0.5, maxMs: 0.5, meanMs: 0.5 });
   assert.deepEqual(report.timings[0].phases.expansion_ce, { calls: 3, totalMs: 12, maxMs: 7, meanMs: 4 });
+  assert.deepEqual(report.timings[0].phases.snapshot_io, { calls: 1, totalMs: 0.6, maxMs: 0.6, meanMs: 0.6 });
   assert.deepEqual(report.timings[0].worstGapWork, {
     bridgeCalls: 1, bridgeMs: 4, nativeQueryMs: 3, beforeMissionMs: 61, missionParentMs: 2,
     expansionCeCalls: 2, expansionCeMs: 8,
+    snapshotMs: 1, snapshotJsonMs: 0.4, snapshotIoMs: 0.6,
   });
   assert.deepEqual(report.worstWindows[0].worstGapWork, report.timings[0].worstGapWork);
   assert.equal(report.loopbackQuery.misses, 1);

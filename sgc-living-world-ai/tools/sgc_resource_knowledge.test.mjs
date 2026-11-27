@@ -75,6 +75,23 @@ test('resource expeditions retain gatherable alternatives and avoid unsupported 
   assert.deepEqual(expeditionResources(['Paper'], nominal, ['nativeResourceBox']), ['Paper']);
 });
 
+test('a carried log gives a plank expedition a real missing saw to search for', () => {
+  const nominal = new Map([['WoodenLog', 0], ['WoodenPlank', 0], ['Hacksaw', 0], ['HandSaw', 360]]);
+  const input = { classname: 'WoodenLog', quantity: 1, health: 80 };
+  const saw = { classname: 'HandSaw', quantity: 0, health: 60 };
+  const missing = ['WoodenPlank'];
+  const capabilities = ['nativeCarriedSaw'];
+  const seek = (inventory, loot = nominal) => expeditionResources(missing, loot, capabilities, inventory);
+  assert.deepEqual(seek([input]), missing);
+  assert.deepEqual(seek([input, { ...saw, health: 0 }]), missing);
+  assert.deepEqual(seek([]), []);
+  assert.deepEqual(seek([{ ...input, health: 0 }]), []);
+  assert.deepEqual(seek([{ ...input, quantity: 0 }]), []);
+  assert.deepEqual(seek([input], new Map([...nominal, ['HandSaw', 0]])), []);
+  assert.deepEqual(seek([input, saw]), []);
+  assert.deepEqual(expeditionResources(missing, nominal, [], [input]), []);
+});
+
 test('a restarted process verifies the box from journaled inventory facts without crediting paper', () => {
   const actor = {
     npc: { alive: 1 }, seq: 41, inventory: [{ classname: 'NailBox', quantity: 0 }, { classname: 'SodaCan_Cola', quantity: 4 }],
@@ -155,4 +172,21 @@ test('a builder can acquire the axe, cut the observed tree, and saw a collected 
     [{ ...log, kind: 'item', distance: 1, y: 20 }], { y: 20 }, null, 100), { action: 'pickup', text: 'WoodenLog' });
   assert.deepEqual(choose([saw, axe, log], [], { recipeCooldowns: new Map([['sgc_harvest_local_logs', 500]]) }),
     { action: 'sgc_saw_planks' });
+});
+
+test('a missing timber tool is useful locally only with an observed source for that recipe', () => {
+  const saw = { classname: 'HandSaw', quantity: 0, health: 80 };
+  const axe = { kind: 'item', classname: 'Hatchet', distance: 3, y: 20 };
+  const pile = { x: 24, z: 28 };
+  const tree = { x: 12, z: 18 };
+  const context = { onFoot: true, capabilities: ['nativeCarriedSaw', 'nativeTreeHarvest', 'nativePlankPile'] };
+  const choose = (held, items, override = {}) => chooseLocalRecipeStep('WoodenPlank', items, held, { y: 20 },
+    new Map(), { ...context, ...override }, 100);
+  assert.equal(choose([saw], [axe]), null);
+  assert.equal(choose([saw], [axe], { sources: { reachablePlankPile: pile } }), null);
+  assert.deepEqual(choose([saw], [axe], { sources: { reachableLogTree: tree } }), { action: 'pickup', text: 'Hatchet' });
+  assert.equal(choose([saw, { ...axe, health: 80 }], [], { sources: { reachableLogTree: tree } }), null);
+  assert.deepEqual(choose([saw, { ...axe, health: 80 }], [], {
+    observed: ['reachableLogTree'], sources: { reachableLogTree: tree },
+  }), { action: 'sgc_harvest_local_logs', x: 12, z: 18 });
 });

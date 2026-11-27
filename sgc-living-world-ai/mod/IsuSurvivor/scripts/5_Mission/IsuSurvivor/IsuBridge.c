@@ -8580,8 +8580,26 @@ class IsuBridge
 		state.errors = m_Errors;
 
 		float writeStarted = SgcPerformance.Begin();
-		JsonFileLoader<IsuState>.JsonSaveFile(m_StateFile, state);
+		if (SgcPerformance.MeasureSnapshotWrite())
+			WriteMeasuredSnapshot(state);
+		else
+			JsonFileLoader<IsuState>.JsonSaveFile(m_StateFile, state);
 		SgcPerformance.EndPhase(SgcPerformance.SNAPSHOT, writeStarted);
+	}
+
+	private void WriteMeasuredSnapshot(IsuState state)
+	{
+		// Keep the standard loader's serializer format and overwrite behavior.
+		float started = SgcPerformance.Begin();
+		string contents = JsonFileLoader<IsuState>.JsonMakeData(state);
+		started = SgcPerformance.EndPhase(SgcPerformance.SNAPSHOT_JSON, started);
+		FileHandle handle = OpenFile(m_StateFile, FileMode.WRITE);
+		if (handle != 0)
+		{
+			FPrint(handle, contents);
+			CloseFile(handle);
+		}
+		SgcPerformance.EndPhase(SgcPerformance.SNAPSHOT_IO, started);
 	}
 
 	private void ObserveNearby(IsuState state, vector position)

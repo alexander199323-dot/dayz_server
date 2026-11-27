@@ -662,13 +662,14 @@ async function act(agent) {
       const tree = resourceCapabilities.includes('nativeTreeHarvest') && nearby.find(item =>
         item.kind === 'log_tree' && item.resource_quantity > 0 && item.distance <= 18
         && Math.abs(item.y - npc.pos_y) <= 1.2);
-      const sources = {};
-      if (pile && pile.distance <= 2.0) sources.reachablePlankPile = pile;
-      if (tree && tree.distance <= 1.3) sources.reachableLogTree = tree;
+      const sources = { reachablePlankPile: pile, reachableLogTree: tree };
+      const observed = [];
+      if (pile?.distance <= 2.0) observed.push('reachablePlankPile');
+      if (tree?.distance <= 1.3) observed.push('reachableLogTree');
       const route = chooseLocalRecipeStep('WoodenPlank', nearby, inventory, { y: npc.pos_y }, agent.failedLoot, {
         slot: agent.slot, onFoot: true, fighting: npc.fighting, bleeding: npc.bleeding,
         capabilities: resourceCapabilities, recipeCooldowns: agent.recipeRetryAt, looseResource,
-        observed: Object.keys(sources), sources,
+        observed, sources,
       }, Date.now());
       if (route) actions.set(route.action === 'pickup' ? 'gather_recipe_input' : 'produce_build_material', route);
       const hasTool = classes => inventory.some(item => classes.includes(item.classname) && item.health > 0);
@@ -706,7 +707,7 @@ async function act(agent) {
       if (peer) actions.set('greet_survivor', { action: 'sgc_social_greet', target: roster.find(other => other.name === peer.name).slot });
     }
     const origin = { x: npc.pos_x, z: npc.pos_z };
-    const searchNeed = survival ? [] : expeditionResources(buildNeed, nominalLoot, resourceCapabilities);
+    const searchNeed = survival ? [] : expeditionResources(buildNeed, nominalLoot, resourceCapabilities, inventory);
     if (searchNeed.length && Date.now() >= (agent.nextConstructionSearchAt ?? 0)
       && !(agent.goalPlan?.status === 'abandoned' && Date.now() < agent.goalPlan.retryAfter)) {
       agent.constructionSearch = materialExpedition(agent.constructionSearch, searchNeed);

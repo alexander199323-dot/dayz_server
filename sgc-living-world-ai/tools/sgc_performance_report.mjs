@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const phases = ['update', 'inventory', 'nearby', 'snapshot', 'bridge', 'nearby_query'];
-const phaseFields = [...phases, 'checkpoint', 'expansion_ce'];
+const phaseFields = [...phases, 'checkpoint', 'expansion_ce', 'snapshot_json', 'snapshot_io'];
 export async function* readFrameWindows(path, first = 0, last = Infinity) {
   for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
     const start = line.indexOf('[SgcPerf] mode=');
@@ -28,6 +28,11 @@ export async function* readFrameWindows(path, first = 0, last = Infinity) {
         }),
         ...(row.worst_gap_expansion_ce_calls !== undefined && row.worst_gap_expansion_ce_ms !== undefined && {
           expansionCeCalls: Number(row.worst_gap_expansion_ce_calls), expansionCeMs: Number(row.worst_gap_expansion_ce_ms),
+        }),
+        ...(row.worst_gap_snapshot_ms !== undefined && row.worst_gap_snapshot_json_ms !== undefined
+          && row.worst_gap_snapshot_io_ms !== undefined && {
+          snapshotMs: Number(row.worst_gap_snapshot_ms), snapshotJsonMs: Number(row.worst_gap_snapshot_json_ms),
+          snapshotIoMs: Number(row.worst_gap_snapshot_io_ms),
         }),
       },
       nearbyReuseMs: row.nearby_reuse_ms ? Number(row.nearby_reuse_ms) : null,

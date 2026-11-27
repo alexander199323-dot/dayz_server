@@ -47,13 +47,16 @@ export const resourceRecipes = [
   },
 ];
 
-export function acquisitionOptions(resource, inventory, context, recipes = resourceRecipes) {
-  const available = requirement => inventory
+function availableQuantity(inventory, requirement) {
+  return inventory
     .filter(item => item.health > 0 && requirement.alternatives.includes(item.classname))
     .reduce((sum, item) => sum + (requirement.countItems ? 1 : Math.max(0, item.quantity ?? 1)), 0);
+}
+
+export function acquisitionOptions(resource, inventory, context, recipes = resourceRecipes) {
   return recipes.filter(recipe => recipe.outputs.includes(resource)).map(recipe => {
     const missing = [...recipe.consumes, ...recipe.tools].flatMap(requirement => {
-      const quantity = requirement.quantity - available(requirement);
+      const quantity = requirement.quantity - availableQuantity(inventory, requirement);
       return quantity > 0 ? [{ alternatives: requirement.alternatives, quantity }] : [];
     });
     const enabled = !recipe.requiredCapability || context.capabilities?.includes(recipe.requiredCapability);
@@ -101,7 +104,8 @@ export function chooseLocalRecipeStep(resource, nearby, inventory, position, coo
   if (!context.onFoot || context.fighting || context.bleeding || now < (context.retryAt ?? 0)
     || context.looseResource === resource || !Number.isFinite(position?.y)) return null;
   function nextStep(options) {
-    const methods = options.filter(method => method.groundOutput);
+    const methods = options.filter(method => method.groundOutput && (!method.requiredObservation
+      || context.observed?.includes(method.requiredObservation) || context.sources?.[method.requiredObservation]));
     if (!methods.length) return null;
     const ready = methods.find(method => method.command && now >= (context.recipeCooldowns?.get(method.command) ?? 0));
     if (ready) {
@@ -128,11 +132,16 @@ export function recipeOutputPickup(command, nearby, position, cooldowns, now) {
     ? { action: 'pickup', text: output.classname } : null;
 }
 
-export function expeditionResources(missing, nominalLoot, capabilities) {
-  return missing.filter(resource => nominalLoot.get(resource) !== 0 || resourceRecipes.some(recipe =>
-    recipe.outputs.includes(resource) && recipe.requiredCapability && capabilities.includes(recipe.requiredCapability)
-    && (recipe.requiredObservation === 'reachablePlankPile' || (recipe.consumes.length > 0 && recipe.consumes.every(input =>
-      input.alternatives.some(classname => nominalLoot.get(classname) > 0))))));
+export function expeditionResources(missing, nominalLoot, capabilities, inventory = []) {
+  return missing.filter(resource => nominalLoot.get(resource) !== 0 || resourceRecipes.some(recipe => {
+    if (!recipe.outputs.includes(resource) || !capabilities.includes(recipe.requiredCapability)) return false;
+    if (recipe.requiredObservation === 'reachablePlankPile') return true;
+    if (!recipe.consumes.length || recipe.requiredObservation) return false;
+    const needed = [...recipe.consumes, ...recipe.tools]
+      .filter(requirement => availableQuantity(inventory, requirement) < requirement.quantity);
+    return needed.length > 0 && needed.every(requirement =>
+      requirement.alternatives.some(classname => nominalLoot.get(classname) > 0));
+  }));
 }
 
 export function resourceBoxObservation(slot, snapshot, box, output) {

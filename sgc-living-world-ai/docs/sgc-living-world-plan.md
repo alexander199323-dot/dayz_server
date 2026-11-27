@@ -1,5 +1,13 @@
 # SGC Living World AI development plan
 
+## Current development status
+
+Production uses the Node World Planner, the ISU mission bridge, Expansion AI and Qwen 2.5 0.5B on one Windows PC. The roster has 30 configured physical survivors and ten clans. The separate upstream Python runtime remains available for its original modes and test suite. The [milestone ledger](sgc-intelligence-milestones.md) tracks the deployed package and verification.
+
+The first distance policy passed the 30-actor isolated test and reduced Deer Isle object queries in a zero-player control. Production still uses fresh nearby observations. Player approaches, replicated movement and safe unload and restore remain separate tests. The long capture confirmed substantial private memory growth and both bridge and pre-mission stalls. Run further production probes only when they distinguish possible causes. Advance independent gameplay and lifecycle fixtures during the wait.
+
+The next resource check uses a real builder with a carried log and a missing saw. The planner can now start an industrial supply expedition in that situation, even with zero nominal logs and planks. Verify the saw pickup, native processing action and resulting inventory in an isolated run before changing the live planner. The autonomous headquarters chain remains open.
+
 ## Source baseline and audit
 
 Baseline ISU commit `3445b27989f31f1b83f1dc11e8a3743da5e3ce92`. This is a static architecture review. The inventory covers the mod packages, Python runtime and tests, arena data, tooling, and assets. Runtime conclusions need dedicated-server evidence.
@@ -21,7 +29,7 @@ Baseline ISU commit `3445b27989f31f1b83f1dc11e8a3743da5e3ce92`. This is a static
 
 ## Proposed design
 
-DayZ and Expansion own real objects and short-timescale behavior. Python owns bounded planning, job scheduling and durable strategic records. A planner chooses a goal and an offered candidate ID, such as `gather_for_fence` at a known site. Deterministic code calculates missing inputs, decides which job step applies and verifies outcomes. The model has no direct game bridge access in Living World mode. Local and hosted providers share an intent schema and a deterministic planner handles outages or invalid replies. Hosted payloads use scoped observations and pseudonymous IDs.
+DayZ and Expansion own real objects and short-timescale behavior. The Node World Planner owns bounded planning, job scheduling and durable strategic records. It chooses a goal and an offered candidate ID, such as `gather_for_fence` at a known site. Deterministic code calculates missing inputs, decides which job step applies and verifies outcomes. The model has no direct game bridge access in Living World mode. Local and hosted providers share an intent schema and a deterministic planner handles outages or invalid replies. Hosted payloads use scoped observations and pseudonymous IDs.
 
 Use a versioned configuration split between world rules and map sites, planner/provider settings, and feature toggles. Example fields include `enabled`, `allowedSiteIds`, `maxActiveSurvivors`, `scanBudget`, `planningIntervalSeconds`, `providerTimeoutSeconds` and `allowRaiding`. These are proposed configuration names. Secrets come from the environment. Keep fixed map coordinates in the map profile and verify them at runtime.
 
