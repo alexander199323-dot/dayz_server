@@ -143,6 +143,48 @@ test('hunger suspends construction even when the survivor must search for food',
   assert.deepEqual(resumed.missing, ['Nail']);
 });
 
+test('bleeding keeps a construction plan suspended until the observed wound clears', () => {
+  const profile = agentProfile('viktor');
+  const observation = { projectId: 'clan:settlement', stage: 'frames', missing: ['WoodenPlank'], supported: true };
+  const input = { npc: { bleeding: true, water: 4500, energy: 4500 }, inventory: [], nearby: [], now: 200 };
+  const plan = updateGoalPlan(null, observation, profile, 100);
+  const wounded = survivalResponse(input);
+  assert.deepEqual(wounded, { need: 'bleeding' });
+  const actions = new Map([['place_clan_foundation', {}], ['patrol', {}]]);
+  assert.equal(survivalGoal(wounded, actions), null);
+  actions.set('search_building', { action: 'move_to' });
+  assert.equal(survivalGoal(wounded, actions), 'search_building');
+  const suspended = updateGoalPlan(plan, { ...observation, interruption: wounded.need }, profile, 200);
+  assert.equal(suspended.status, 'suspended');
+  const owned = survivalResponse({ ...input, inventory: [{ classname: 'Rag', quantity: 2, health: 80 }] });
+  assert.deepEqual(owned, { need: 'bleeding', nativeBandaging: true });
+  assert.equal(survivalGoal(owned, actions), null);
+  const healed = survivalResponse({ ...input, npc: { ...input.npc, bleeding: false } });
+  const resumed = updateGoalPlan(JSON.parse(JSON.stringify(suspended)), { ...observation, interruption: healed?.need }, profile, 400);
+  assert.equal(resumed.status, 'active');
+  assert.equal(resumed.stage, 'frames');
+  assert.equal(resumed.pausedMs, 200);
+  assert.deepEqual(resumed.missing, ['WoodenPlank']);
+});
+
+test('bleeding selects a nearby dressing over provisioning and respects failed pickup cooldowns', () => {
+  const bandage = { kind: 'item', classname: 'BandageDressing', y: 14, distance: 4 };
+  const rag = { kind: 'item', classname: 'Rag', y: 14, distance: 5 };
+  const input = {
+    npc: { bleeding: true, water: 1000, energy: 1200, pos_y: 14, stomach_volume: 1170 },
+    inventory: [{ classname: 'Rag', quantity: 0, health: 80 }, { classname: 'BandageDressing', quantity: 1, health: 0 }],
+    nearby: [{ ...bandage, y: 18, distance: 2 }, { ...bandage, distance: 26 }, rag, bandage],
+    now: 200,
+  };
+  const response = survivalResponse(input);
+  assert.deepEqual(response, { need: 'bleeding', goal: 'find_dressing', action: { action: 'pickup', text: 'BandageDressing' },
+    key: 'pickup:BandageDressing' });
+  assert.equal(survivalResponse({ ...input, lootRetryAfter: new Map([['BandageDressing', 201]]) }).action.text, 'Rag');
+  assert.deepEqual(survivalResponse({ ...input, nearby: input.nearby.slice(0, 2) }), { need: 'bleeding' });
+  assert.deepEqual(survivalResponse({ ...input, retryAfter: new Map([['pickup:BandageDressing', 201], ['pickup:Rag', 201]]) }),
+    { need: 'bleeding' });
+});
+
 test('thirst prioritizes a safe held drink and approaches an observed reachable well', () => {
   const npc = { water: 1770, energy: 4000, pos_x: 10, pos_y: 0.1, pos_z: 30 };
   const nextFloor = { kind: 'water', x: 10, y: 4, z: 30, distance: 3.9 };

@@ -9,12 +9,30 @@ export function provisionNeed(npc) {
   return null;
 }
 
-export function survivalResponse({ npc, inventory, nearby, food, drink, retryAfter, now }) {
+const dressingTypes = new Set(['BandageDressing', 'Rag']);
+
+export function hasUsableDressing(inventory) {
+  return inventory.some(item => dressingTypes.has(item.classname) && item.health > 0 && item.quantity > 0);
+}
+
+export function survivalResponse({ npc, inventory, nearby, food, drink, retryAfter, lootRetryAfter, now }) {
+  const canTry = key => now >= (retryAfter?.get(key) ?? 0);
+  if (npc.bleeding) {
+    const need = 'bleeding';
+    if (hasUsableDressing(inventory)) return { need, nativeBandaging: true };
+    const dressing = nearby.filter(item => item.kind === 'item' && dressingTypes.has(item.classname)
+      && Number.isFinite(item.distance) && item.distance >= 0 && item.distance <= 25
+      && Math.abs(item.y - npc.pos_y) <= 1.2 && canTry('pickup:' + item.classname)
+      && now >= (lootRetryAfter?.get(item.classname) ?? 0)).sort((a, b) => a.distance - b.distance)[0];
+    if (dressing) return { need, goal: 'find_dressing', action: { action: 'pickup', text: dressing.classname },
+      key: 'pickup:' + dressing.classname };
+    return { need };
+  }
+
   const need = provisionNeed(npc);
   if (!need) return null;
   if (npc.stomach_volume > 1150) return { need, digesting: true };
 
-  const canTry = key => now >= (retryAfter?.get(key) ?? 0);
   const hasReady = field => inventory.some(item => item[field] && item.quantity > 0 && item.health > 0);
   const thirst = npc.water < 1800;
   const hunger = npc.energy < 1800;
@@ -50,8 +68,9 @@ export function survivalResponse({ npc, inventory, nearby, food, drink, retryAft
 export function survivalGoal(survival, actions) {
   const protection = ['leave_raid_site', 'find_dressing'].find(goal => actions.has(goal));
   if (protection || survival?.goal) return protection ?? survival.goal;
-  if (!survival || survival.digesting) return null;
-  return ['search_building', 'patrol'].find(goal => actions.has(goal)) ?? null;
+  if (!survival || survival.digesting || survival.nativeBandaging) return null;
+  const searchGoals = survival.need === 'bleeding' ? ['search_building'] : ['search_building', 'patrol'];
+  return searchGoals.find(goal => actions.has(goal)) ?? null;
 }
 
 export function rankGoals(goals, profile) {
