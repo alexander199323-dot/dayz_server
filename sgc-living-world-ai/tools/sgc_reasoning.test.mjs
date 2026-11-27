@@ -82,6 +82,44 @@ test('invalid actions and timeouts fall through to deterministic planning', asyn
   assert.equal((await router.decide(bad)).reason, 'invalid_context');
 });
 
+test('the opt-in memory guard falls back and requires extra headroom before recovery', async () => {
+  const settings = await loadReasoningSettings({ SGC_REASONING_HOST_GUARD: '1', SGC_REASONING_MODE: 'hybrid' });
+  let now = 100000;
+  let free = settings.hostMemory.primaryMinMiB - 1;
+  let measurements = 0;
+  const events = [];
+  const models = [];
+  const router = createReasoningRouter(settings, {
+    clock: () => now,
+    hostFreeMiB: () => { measurements++; return free; },
+    onEvent: event => events.push(event),
+    fetchRequest: async (_url, init) => {
+      const model = modelFrom(init);
+      models.push(model);
+      return accepted(model);
+    },
+  });
+  const decide = () => router.decide(request('viktor', 'strategic'));
+  assert.equal((await decide()).backend, 'fallback');
+  assert.equal(router.snapshot().backends[0].availability, 'host_memory');
+  assert.equal(router.snapshot().hostFreeMiB, free);
+  free = settings.hostMemory.primaryMinMiB + 1;
+  await decide();
+  assert.equal(measurements, 1);
+  now += 5000;
+  assert.equal((await decide()).backend, 'fallback');
+  free = settings.hostMemory.fallbackMinMiB - 1;
+  now += 5000;
+  assert.equal((await decide()).backend, 'rules');
+  assert.equal(router.available(), false);
+  free = settings.hostMemory.primaryMinMiB + settings.hostMemory.recoveryMarginMiB;
+  now += 5000;
+  assert.equal((await decide()).backend, 'primary');
+  assert.deepEqual(models, [fallback, fallback, fallback, primary]);
+  assert.deepEqual(events.filter(event => event.event === 'model_host_memory').map(({ backend, blocked }) =>
+    [backend, blocked]), [['primary', true], ['fallback', true], ['primary', false], ['fallback', false]]);
+});
+
 test('expired requests leave the queue without using a backend slot', async () => {
   let now = 100000;
   let complete;

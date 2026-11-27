@@ -285,18 +285,21 @@ test('planner measurement counts event receipts inside the window and uses obser
     { event: 'model_decision', at: busy, slot: 'one', outcome: 'accepted', latencyMs: 300, promptTokens: 20, completionTokens: 2 },
     { event: 'model_decision', at: busy, slot: 'one', outcome: 'timeout', latencyMs: 2500 },
     { event: 'model_repeated_input', at: busy, slot: 'one' },
+    { event: 'model_host_memory', at: busy, backend: 'primary', availableMiB: 3456, blocked: true },
     { event: 'action', at: busy, slot: 'one', goal: 'seek_base_material' },
     { event: 'action', at: busy + 1, slot: 'one', goal: 'seek_base_material' },
     { event: 'action_receipt', at: busy + 1, status: 'failed', action: 'move_to', goal: 'seek_base_material' },
     { event: 'action_receipt', at: now, status: 'done', action: 'move_to', goal: 'seek_base_material' },
   ];
-  const stats = summarizePlannerWindow(events, ['one', 'two'], 0, now);
+  const stats = summarizePlannerWindow(events, ['one', 'two'], 0, now, { hostFreeMiB: 3456 });
   assert.equal(stats.windowMs, 3600000);
   assert.equal(stats.model.requests, 2);
   assert.equal(stats.model.repeatedInputsSkipped, 1);
   assert.equal(stats.model.meanLatencyMs, 1400);
   assert.equal(stats.model.peakLatencyMs, 2500);
   assert.equal(stats.model.meanInputTokens, 20);
+  assert.equal(stats.model.hostFreeMiB, 3456);
+  assert.equal(stats.model.transitions[0].backend, 'primary');
   assert.deepEqual(stats.model.byAgent, { one: { requests: 2, hourlyRate: 2 }, two: { requests: 0, hourlyRate: 0 } });
   assert.deepEqual(stats.actions, { issued: 2, confirmed: 1, failed: 1, failedNavigation: 1, arrivedExpeditions: 1,
     consecutiveSameGoals: 1 });

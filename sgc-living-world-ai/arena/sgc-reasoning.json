@@ -11,6 +11,12 @@
     "cooldownMs":  30000,
     "maxContextBytes":  4800,
     "maxOutputTokens":  64,
+    "hostMemory":  {
+                       "enabled":  false,
+                       "primaryMinMiB":  4096,
+                       "fallbackMinMiB":  2048,
+                       "recoveryMarginMiB":  512
+                   },
     "routineBackend":  "fallback",
     "primary":  {
                     "url":  "http://127.0.0.1:8088",

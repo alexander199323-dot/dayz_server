@@ -60,6 +60,12 @@ The official Utes sample ran the distance-policy fixture with peaks of 1,583 MiB
 
 Before seeding the restore test's known vitals, the lifecycle mission records two native metabolism observations at least 20 seconds apart. The result includes energy, water, player selection, modifier status, and whether the actor appears in the engine world player list and Expansion's scheduler array. A passing observation phase confirms that the fixture read the values. Inspect both observations for actual decay and compare against Deer Isle before changing any production modifier.
 
+## Inference memory guard
+
+For an isolated hybrid planner trial, set `SGC_REASONING_MODE=hybrid` and `SGC_REASONING_HOST_GUARD=1` when starting the planner. The staged `hostMemory` settings in `arena/sgc-reasoning.json` default to disabled. The guard reads Windows host free memory through Node at most once every five seconds while the planner is active. It admits new 8B requests at 4,096 MiB and 0.5B requests at 2,048 MiB. After a block, the affected backend needs an extra 512 MiB before accepting new decisions. The existing deadlines apply to in-flight work. The planner keeps executing deterministic decisions when both backends are gated. The observer can show sampled RAM and backend availability.
+
+This guard controls new requests. Model startup and shutdown, GPU and VRAM qualification, and the connected gameplay acceptance gate are separate. Keep it disabled in production until the isolated model and observer comparison.
+
 ## Codex recovery after usage resets
 
 The installed VS Code extension ships Codex CLI `0.171.0-alpha.13.2`. Its generated app-server schema exposes a `usageLimited` goal state, idle and active thread status, and account rate-limit windows. The official goal methods can read and update a stored goal. The documented update takes a desired state and has no condition that checks the prior state atomically. CLI and SDK resume existing threads. A supported way for an external worker to attach to this existing Work session and resume its goal only while it remains usage-limited after a reset remains unverified. A separate runner could race an active session or an intentional pause. [App-server protocol](https://learn.chatgpt.com/docs/app-server) [Codex SDK](https://learn.chatgpt.com/docs/codex-sdk) [Codex Goals](https://developers.openai.com/cookbook/examples/codex/using_goals_in_codex)

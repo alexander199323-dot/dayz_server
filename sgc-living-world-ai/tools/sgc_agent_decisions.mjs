@@ -108,7 +108,8 @@ export function summarizePlannerWindow(events, slots, startedAt, now, router) {
   const model = { requests: 0, repeatedInputsSkipped: 0, accepted: 0, invalid: 0, timeout: 0, error: 0, http_error: 0,
     mode: router?.mode ?? null, lastSuccessfulBackend: null, transitions: [],
     inFlightLimit: router?.inFlightLimit ?? 1, active: router?.active ?? null, queued: router?.queued ?? null,
-    peakQueued: router?.peakQueued ?? null, backends: router?.backends ?? [], byBackend: {},
+    peakQueued: router?.peakQueued ?? null, hostFreeMiB: router?.hostFreeMiB ?? null,
+    backends: router?.backends ?? [], byBackend: {},
     fallbackReasons: {}, meanLatencyMs: null, peakLatencyMs: null, meanInputTokens: null, meanOutputTokens: null };
   const actions = { issued: 0, confirmed: 0, failed: 0, failedNavigation: 0,
     arrivedExpeditions: 0, consecutiveSameGoals: 0 };
@@ -137,7 +138,7 @@ export function summarizePlannerWindow(events, slots, startedAt, now, router) {
       }
     } else if (event.event === 'model_fallback' && event.reason) {
       model.fallbackReasons[event.reason] = (model.fallbackReasons[event.reason] ?? 0) + 1;
-    } else if (['model_health', 'model_cooldown', 'model_recovered'].includes(event.event)) {
+    } else if (['model_health', 'model_cooldown', 'model_recovered', 'model_host_memory'].includes(event.event)) {
       model.transitions.push(event);
     } else if (event.event === 'model_repeated_input') {
       model.repeatedInputsSkipped++;

@@ -271,6 +271,7 @@
         metrics.actions.confirmed + ' lyckade handlingar',
         metrics.actions.failed + ' misslyckade handlingar',
         metrics.model.requests + ' Qwen-anrop',
+        metrics.model.hostFreeMiB == null ? null : metrics.model.hostFreeMiB + ' MiB ledigt RAM',
         metrics.model.meanLatencyMs == null ? null : metrics.model.meanLatencyMs + ' ms i snitt',
         metrics.model.p95LatencyMs == null ? null : 'p95 ' + metrics.model.p95LatencyMs + ' ms',
         metrics.model.queued == null ? null : metrics.model.queued + ' i kö · max ' + metrics.model.peakQueued,
@@ -278,6 +279,7 @@
         ...(metrics.model.backends ?? []).map(backend => backend.model + ' ' + ({
           ready: 'redo', unknown: 'kontrolleras', unavailable: 'offline', cooldown: 'pausad', disabled: 'avstängd',
           invalid_configuration: 'ogiltiga inställningar',
+          host_memory: 'pausad vid lågt RAM',
         }[backend.availability] ?? backend.availability)),
       ].filter(Boolean).join(' · ') : 'Inväntar mätvärden från planeraren';
       const slot = elements.picker.value;

@@ -1,9 +1,11 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { freemem } from 'node:os';
 
 export async function loadReasoningSettings(environment = process.env) {
   const settings = JSON.parse(await readFile(new URL('../arena/sgc-reasoning.json', import.meta.url), 'utf8'));
   if (environment.SGC_REASONING_MODE) settings.mode = environment.SGC_REASONING_MODE;
+  if (environment.SGC_REASONING_HOST_GUARD === '1') settings.hostMemory.enabled = true;
   if (environment.SGC_PRIMARY_URL) settings.primary.url = environment.SGC_PRIMARY_URL;
   settings.primary.key = environment.SGC_PRIMARY_KEY;
   return settings;
@@ -46,6 +48,14 @@ function validateSettings(settings) {
     || !['primary', 'fallback'].includes(settings.routineBackend)) {
     throw new Error('Unsupported reasoning configuration');
   }
+  if (settings.hostMemory !== undefined) {
+    const { enabled, primaryMinMiB, fallbackMinMiB, recoveryMarginMiB } = settings.hostMemory ?? {};
+    if (typeof enabled !== 'boolean' || ![primaryMinMiB, fallbackMinMiB, recoveryMarginMiB].every(Number.isSafeInteger)
+      || fallbackMinMiB < 512 || recoveryMarginMiB < 128
+      || primaryMinMiB <= fallbackMinMiB + recoveryMarginMiB || primaryMinMiB > 65536 || recoveryMarginMiB > 4096) {
+      throw new Error('Invalid reasoning host memory settings');
+    }
+  }
 }
 
 function validDecision(task, maxContextBytes) {
@@ -57,7 +67,8 @@ function validDecision(task, maxContextBytes) {
     && typeof task.context === 'string' && Buffer.byteLength(task.context) <= maxContextBytes;
 }
 
-export function createReasoningRouter(settings, { onEvent = () => {}, fetchRequest = fetch, clock = Date.now } = {}) {
+export function createReasoningRouter(settings, { onEvent = () => {}, fetchRequest = fetch, clock = Date.now,
+  hostFreeMiB = () => Math.floor(freemem() / 1048576) } = {}) {
   validateSettings(settings);
   const backends = ['primary', 'fallback'].map(name => {
     const enabled = settings.mode === 'hybrid' || (settings.mode === 'local' && name === 'fallback');
@@ -76,12 +87,37 @@ export function createReasoningRouter(settings, { onEvent = () => {}, fetchReque
   let active = 0;
   let peakQueued = 0;
   let sequence = 0;
-  const route = backend => backend.retryAt > clock() ? 'cooldown' : backend.health;
+  const host = settings.hostMemory?.enabled ? settings.hostMemory : null;
+  const memoryBlocked = { primary: false, fallback: false };
+  let availableMiB = null;
+  let nextHostCheck = -Infinity;
+
+  function checkHost() {
+    const now = clock();
+    if (!host || now < nextHostCheck || settings.mode === 'rules') return;
+    nextHostCheck = now + 5000;
+    const available = hostFreeMiB();
+    availableMiB = Number.isFinite(available) && available >= 0 ? available : null;
+    for (const backend of backends) {
+      if (!backend.url) continue;
+      const name = backend.name;
+      const minimum = name === 'primary' ? host.primaryMinMiB : host.fallbackMinMiB;
+      const threshold = minimum + (memoryBlocked[name] ? host.recoveryMarginMiB : 0);
+      const blocked = availableMiB === null || availableMiB < threshold;
+      if (blocked === memoryBlocked[name]) continue;
+      memoryBlocked[name] = blocked;
+      onEvent({ event: 'model_host_memory', backend: name, availableMiB, blocked, at: now });
+    }
+  }
+
+  const route = backend => memoryBlocked[backend.name] ? 'host_memory'
+    : backend.retryAt > clock() ? 'cooldown' : backend.health;
 
   async function refresh() {
+    checkHost();
     await Promise.all(backends.map(async backend => {
       const now = clock();
-      if (!backend.url || now - backend.lastProbe < settings.healthIntervalMs) return;
+      if (!backend.url || memoryBlocked[backend.name] || now - backend.lastProbe < settings.healthIntervalMs) return;
       backend.lastProbe = now;
       let health = 'unavailable';
       try {
@@ -162,6 +198,11 @@ export function createReasoningRouter(settings, { onEvent = () => {}, fetchReque
     let reason;
     for (const backend of preferred) {
       if (backend.health === 'disabled') continue;
+      checkHost();
+      if (memoryBlocked[backend.name]) {
+        reason ??= backend.name + '_host_memory';
+        continue;
+      }
       if (!backend.url || backend.health === 'unavailable' || backend.retryAt > clock()
         || backend.active >= (backend.failures >= settings.failureThreshold ? 1 : backend.concurrency)) {
         reason ??= backend.name + '_' + (backend.retryAt > clock() ? 'cooldown'
@@ -210,6 +251,7 @@ export function createReasoningRouter(settings, { onEvent = () => {}, fetchReque
   function decide(task) {
     if (!validDecision(task, settings.maxContextBytes)) return Promise.resolve({ backend: 'rules', reason: 'invalid_context' });
     if (settings.mode === 'rules') return Promise.resolve({ backend: 'rules', reason: 'rules_configured' });
+    checkHost();
     return new Promise(resolve => {
       const job = { task, resolve, queuedAt: clock(), sequence: sequence++ };
       const isStrategic = request => Number(request.task.priority === 'strategic');
@@ -236,6 +278,7 @@ export function createReasoningRouter(settings, { onEvent = () => {}, fetchReque
 
   return { decide, refresh, available: () => backends.some(backend => ['unknown', 'ready'].includes(route(backend))), snapshot: () => ({
     mode: settings.mode, active, queued: waiting.length, peakQueued, inFlightLimit: settings.concurrency,
+    ...(host && { hostFreeMiB: availableMiB }),
     backends: backends.map(backend => ({ id: backend.name, model: backend.alias,
       availability: route(backend), active: backend.active, retryAt: backend.retryAt || null })),
   }) };
