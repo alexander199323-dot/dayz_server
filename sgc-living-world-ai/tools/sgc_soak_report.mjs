@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -8,6 +8,28 @@ import { readFrameWindows, summarizeFrameWindows } from './sgc_performance_repor
 
 const dayMs = 86400000;
 const clockOf = line => line.match(/^\s*(\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)/)?.[1];
+const scriptLogName = /^script_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})\.log$/;
+
+async function resolveCaptureLogs(start, profilePath) {
+  const entries = await readdir(profilePath, { withFileTypes: true });
+  const files = new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name));
+  if (files.has(start.scriptLog) && files.has(start.rpt)) {
+    return { scriptLog: start.scriptLog, rpt: start.rpt };
+  }
+
+  const [, date, hour, minute, second] = scriptLogName.exec(start.scriptLog);
+  const expected = Date.parse(`${date}T${hour}:${minute}:${second}Z`);
+  const candidates = [];
+  for (let shift = 0; shift <= 5; shift++) {
+    const logTime = new Date(expected + shift * 1000).toISOString();
+    const stamp = logTime.slice(0, 10) + '_' + logTime.slice(11, 19).replaceAll(':', '-');
+    const scriptLog = `script_${stamp}.log`;
+    const rpt = `DayZServer_x64_${stamp}.RPT`;
+    if (files.has(scriptLog) && files.has(rpt)) candidates.push({ scriptLog, rpt });
+  }
+  if (candidates.length !== 1) throw new Error('Cannot identify a unique DayZ script log and RPT for this capture.');
+  return candidates[0];
+}
 
 function logClock(start) {
   const at = Date.parse(start);
@@ -138,12 +160,13 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   const samples = rows.filter(row => row.type === 'sample');
   const heartbeats = samples.filter(row => Number.isFinite(row.uptime));
   if (start?.type !== 'start' || heartbeats.length < 2
-    || !/^script_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.log$/.test(start.scriptLog)
-    || !/^DayZServer_x64_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.RPT$/.test(start.rpt)) {
+    || !scriptLogName.test(start.scriptLog)
+    || start.rpt !== 'DayZServer_x64_' + start.scriptLog.slice(7, -4) + '.RPT') {
     throw new Error('Expected an SGC soak log with at least two bridge heartbeats and matching DayZ log names.');
   }
 
-  const script = join(profilePath, start.scriptLog);
+  const logFiles = await resolveCaptureLogs(start, profilePath);
+  const script = join(profilePath, logFiles.scriptLog);
   const first = heartbeats[0].uptime;
   const last = heartbeats.at(-1).uptime;
   const windows = [];
@@ -180,7 +203,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   const mismatchCounts = new Map();
   const rptClock = logClock(start.serverStart);
   const warningSeconds = new Map();
-  for await (const line of lines(join(profilePath, start.rpt))) {
+  for await (const line of lines(join(profilePath, logFiles.rpt))) {
     const clock = clockOf(line);
     if (!clock) continue;
     const at = rptClock(clock);
@@ -251,7 +274,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     clientComparison = pairClientWindows(client, timeline, windows);
   }
   return {
-    pid: start.pid, pboSha256: start.pboSha256, completed: end.type === 'end' && end.reason === 'duration',
+    pid: start.pid, pboSha256: start.pboSha256, logFiles, completed: end.type === 'end' && end.reason === 'duration',
     reason: end.type === 'end' ? end.reason : 'incomplete_capture', samples: samples.length, firstUptime: first, lastUptime: last,
     roster: distribution(samples.map(row => row.live)), humanPlayers: distribution(sampledPlayers.map(row => row.players)),
     localClientObserved: samples.some(row => row.localClient), diagnosticObserved: samples.some(row => row.diagnostic),

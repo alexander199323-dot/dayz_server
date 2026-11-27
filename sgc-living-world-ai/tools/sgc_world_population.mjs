@@ -431,7 +431,7 @@ async function act(agent) {
         agent.survivalRetries.set(agent.pending.survivalKey, Date.now() + 45000);
         if (agent.survivalRetries.size > 24) agent.survivalRetries.delete(agent.survivalRetries.keys().next().value);
       }
-      if (['patrol', 'search_building'].includes(receipt.goal) && command.action === 'move_to') {
+      if (['patrol', 'search_building', 'seek_base_material'].includes(receipt.goal) && command.action === 'move_to') {
         agent.waypointAvoidance = rememberWaypointFailure(agent.waypointAvoidance,
           { x: npc.pos_x, z: npc.pos_z }, agent.pending.site, receipt.detail, agent.personality.identity, Date.now());
       }
@@ -716,7 +716,8 @@ async function act(agent) {
     if (searchNeed.length && Date.now() >= (agent.nextConstructionSearchAt ?? 0)
       && !(agent.goalPlan?.status === 'abandoned' && Date.now() < agent.goalPlan.retryAfter)) {
       agent.constructionSearch = materialExpedition(agent.constructionSearch, searchNeed);
-      const step = nextExpeditionStep(agent.constructionSearch, origin, explorationSites, lootBuildings, Date.now());
+      const step = nextExpeditionStep(agent.constructionSearch, origin, explorationSites, lootBuildings,
+        Date.now(), agent.waypointAvoidance);
       if (step) actions.set('seek_base_material', { action: 'move_to', ...step });
     }
     const hour = Number(snapshot.world?.time?.split(':')[0]);

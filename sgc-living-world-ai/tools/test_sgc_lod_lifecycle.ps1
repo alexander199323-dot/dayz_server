@@ -173,6 +173,12 @@ try {
     $process.PriorityClass = 'BelowNormal'
     Wait-FixturePhase 'ready' 65
     Invoke-LifecycleAction 'spawn' 'done' @{x=3389;z=3090}
+    Wait-FixturePhase 'metabolism_start'
+    Wait-FixturePhase 'metabolism_end' 30
+    $log = Get-ChildItem -LiteralPath $profile -Filter 'script_*.log' -File | Select-Object -First 1
+    $proof.metabolism = @(Select-String -LiteralPath $log.FullName -Pattern '\[SgcLodMetabolism\] (?<sample>phase=.*)$' |
+        ForEach-Object { $_.Matches[0].Groups['sample'].Value })
+    if ($proof.metabolism.Count -ne 2) { throw 'Expected two native metabolism observations before setting fixture vitals.' }
     $before = @(Read-ArchiveSignature)
     Wait-FixturePhase 'seed'
     Invoke-LifecycleAction 'sgc_test_save_survivor' 'done'

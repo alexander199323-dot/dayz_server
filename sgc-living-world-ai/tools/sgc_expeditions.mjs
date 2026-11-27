@@ -46,28 +46,32 @@ function remember(expedition, point, kind, outcome, now, duration = revisitAfter
   expedition.checked.push({ key: point, kind, outcome, at: now, until: now + duration });
 }
 
-export function nextExpeditionStep(expedition, origin, sites, buildings, now) {
+export function nextExpeditionStep(expedition, origin, sites, buildings, now, avoidance) {
   expedition.checked = expedition.checked.filter(entry => now < (entry.until ?? entry.at + revisitAfter));
   const checked = (point, kind) => expedition.checked.some(entry => entry.kind === kind && entry.key === key(point));
   const nearest = candidates => candidates.reduce((best, point) =>
     !best || distance(origin, point) < distance(origin, best) ? point : best, null);
+  const canApproach = site => distance(origin, site) <= 70
+    || waypointAvailable(avoidance, origin, routeLeg(origin, site, 80), now);
+  if (expedition.site && !canApproach(expedition.site)) expedition.site = null;
   if (!expedition.site) {
     const boxSupplies = expedition.objective.split(',').some(resource => resource === 'Paper' || resource === 'Nail');
     // Deer Isle spawns nail boxes in urban and industrial loot pools.
     // Loose paper has zero nominal spawns in the mission's types.xml.
     const siteKinds = boxSupplies ? ['InfectedCity', 'InfectedVillage', 'InfectedIndustrial'] : ['InfectedIndustrial'];
-    expedition.site = nearest(sites.filter(site => !checked(site, 'area') && siteKinds.includes(site.kind)));
+    expedition.site = nearest(sites.filter(site => siteKinds.includes(site.kind) && !checked(site, 'area') && canApproach(site)));
   }
   if (!expedition.site) return null;
   const site = expedition.site;
   if (distance(origin, site) <= 70) {
-    const building = nearest(buildings.filter(point => distance(point, site) < 115
-      && distance(point, origin) >= 8 && !checked(point, 'building')));
+    const unchecked = buildings.filter(point => distance(point, site) < 115
+      && distance(point, origin) >= 8 && !checked(point, 'building'));
+    const approach = point => routeLeg(origin, point, distance(origin, point) - 6);
+    const building = nearest(unchecked.filter(point => waypointAvailable(avoidance, origin, approach(point), now)));
     if (building) {
-      const ratio = 6 / distance(origin, building);
-      return { x: building.x + (origin.x - building.x) * ratio, y: 0,
-        z: building.z + (origin.z - building.z) * ratio, searchKey: key(building) };
+      return { ...approach(building), searchKey: key(building) };
     }
+    if (unchecked.length) return null;
     remember(expedition, key(site), 'area', 'surveyed', now);
     expedition.site = null;
     return null;

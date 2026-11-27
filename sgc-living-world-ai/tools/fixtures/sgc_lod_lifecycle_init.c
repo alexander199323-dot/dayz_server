@@ -13,6 +13,7 @@ class SgcLodLifecycleFixture
 	private static int s_OldIdLow;
 	private static int s_OldIdHigh;
 	private static ref map<string, int> s_Inventory;
+	private static int s_MetabolismStarted;
 
 	static void Result(string phase, string state, string detail)
 	{
@@ -168,6 +169,48 @@ class SgcLodLifecycleFixture
 		return false;
 	}
 
+	private static void RecordMetabolism(string phase, eAIBase actor)
+	{
+		if (!actor || !actor.IsAlive())
+		{
+			Result(phase, "fail", "missing_living_actor");
+			return;
+		}
+
+		ModifiersManager modifiers = actor.GetModifiersManager();
+		ModifierBase hunger;
+		ModifierBase thirst;
+		bool enabled;
+		if (modifiers)
+		{
+			enabled = modifiers.IsModifiersEnable();
+			hunger = modifiers.GetModifier(eModifiers.MDF_HUNGER);
+			thirst = modifiers.GetModifier(eModifiers.MDF_THIRST);
+		}
+
+		array<Man> worldPlayers = new array<Man>();
+		GetGame().GetWorld().GetPlayerList(worldPlayers);
+		bool inWorldPlayerList = worldPlayers.Find(actor) >= 0;
+		bool inExpansionScheduler = PlayerBase.s_eAI_TickSchedulerPlayers.Find(actor) >= 0;
+
+		int elapsedMs = GetGame().GetTime() - s_MetabolismStarted;
+		string row = string.Format("[SgcLodMetabolism] phase=%1 elapsed_ms=%2 selected=%3 modifiers_enabled=%4", phase, elapsedMs, actor.IsPlayerSelected(), enabled);
+		row += string.Format(" world_player_list=%1 expansion_scheduler=%2", inWorldPlayerList, inExpansionScheduler);
+		row += string.Format(" hunger_active=%1 thirst_active=%2", ModifierState(hunger), ModifierState(thirst));
+		row += string.Format(" energy=%1 water=%2", actor.GetStatEnergy().Get(), actor.GetStatWater().Get());
+		Print(row);
+		Result(phase, "pass", "native_vitals_sampled");
+	}
+
+	private static string ModifierState(ModifierBase modifier)
+	{
+		if (!modifier)
+			return "missing";
+		if (modifier.IsActive())
+			return "active";
+		return "inactive";
+	}
+
 	static void Tick()
 	{
 		FileHandle handle = OpenFile(PHASE_FILE, FileMode.READ);
@@ -183,9 +226,17 @@ class SgcLodLifecycleFixture
 		int bodies = eAIBase.eAI_GetAll().Count();
 		if (phase == "absent" && (actor || bodies != 0 || CountGroups() != 0 || OldBodyPresent()))
 			return;
+		if (phase == "metabolism_end" && GetGame().GetTime() - s_MetabolismStarted < 20000)
+			return;
 
 		s_LastPhase = phase;
-		if (phase == "seed" && actor && bodies == 1 && Seed(actor) && CheckActor(actor) && !MarkerOnGround())
+		if (phase == "metabolism_start" || phase == "metabolism_end")
+		{
+			if (phase == "metabolism_start")
+				s_MetabolismStarted = GetGame().GetTime();
+			RecordMetabolism(phase, actor);
+		}
+		else if (phase == "seed" && actor && bodies == 1 && Seed(actor) && CheckActor(actor) && !MarkerOnGround())
 			Result(phase, "pass", "one_owned_inventory");
 		else if (phase == "live" && bodies == 1 && CheckActor(actor) && !MarkerOnGround())
 			Result(phase, "pass", "living_restore_rejected");

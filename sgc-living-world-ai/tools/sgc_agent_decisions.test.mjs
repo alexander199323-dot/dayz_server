@@ -101,6 +101,35 @@ test('a surveyed building is distinguished from blocked access and blocked entri
   assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 1800021).searchKey, '20:0');
 });
 
+test('a supply expedition avoids a known blocked leg and chooses a different site', () => {
+  const origin = { x: 0, z: 0 };
+  const original = { x: 200, z: 0, kind: 'InfectedIndustrial' };
+  const sameApproach = { x: 300, z: 0, kind: 'InfectedIndustrial' };
+  const alternative = { x: 0, z: 310, kind: 'InfectedIndustrial' };
+  const expedition = { ...materialExpedition(null, ['Hacksaw']), site: original };
+  const failure = 'No dry, clear ground near the planned waypoint';
+  const avoidance = rememberWaypointFailure([], origin, { x: 80, z: 0 }, failure, agentProfile('viktor'), 1000);
+
+  assert.deepEqual(nextExpeditionStep(expedition, origin, [original, sameApproach, alternative], [], 2000, avoidance),
+    { x: 0, y: 0, z: 80 });
+  assert.equal(expedition.site, alternative);
+  assert.deepEqual(expedition.checked, []);
+});
+
+test('a temporarily blocked building approach does not count as surveyed', () => {
+  const origin = { x: 0, z: 0 };
+  const building = { x: 20, z: 0, kind: 'InfectedVillage' };
+  const expedition = materialExpedition(null, ['Paper']);
+  const failure = 'No dry, clear ground near the planned waypoint';
+  const avoidance = rememberWaypointFailure([], origin, { x: 14, z: 0 }, failure, agentProfile('viktor'), 1000);
+
+  assert.equal(nextExpeditionStep(expedition, origin, [building], [building], 2000, avoidance), null);
+  assert.equal(expedition.site, building);
+  assert.deepEqual(expedition.checked, []);
+  const step = nextExpeditionStep(expedition, origin, [building], [building], avoidance[0].until, avoidance);
+  assert.equal(step.searchKey, '20:0');
+});
+
 test('a paper expedition can choose nearby industrial loot over distant residential areas', () => {
   const industrial = { x: 140, z: 0, kind: 'InfectedIndustrial' };
   const village = { x: 300, z: 0, kind: 'InfectedVillage' };

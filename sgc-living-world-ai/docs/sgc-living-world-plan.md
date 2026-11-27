@@ -6,7 +6,9 @@ Production uses the Node World Planner, the ISU mission bridge, Expansion AI and
 
 The first distance policy passed the 30-actor isolated test and reduced Deer Isle object queries in a zero-player control. Production still uses fresh nearby observations. Player approaches, replicated movement and safe unload and restore remain separate tests. The long capture confirmed substantial private memory growth and both bridge and pre-mission stalls. Run further production probes only when they distinguish possible causes. Advance independent gameplay and lifecycle fixtures during the wait.
 
-The next resource check uses a real builder with a carried log and a missing saw. The planner can now start an industrial supply expedition in that situation, even with zero nominal logs and planks. Verify the saw pickup, native processing action and resulting inventory in an isolated run before changing the live planner. The autonomous headquarters chain remains open.
+The next resource check uses a real builder with a carried log and a missing saw. The staged planner can start an industrial supply expedition in that situation, even with zero nominal logs and planks. It uses recorded navigation failures to skip unsafe expedition approaches. Verify an alternative route, saw pickup, native processing and resulting inventory in an isolated run before changing the live planner. The autonomous headquarters chain remains open.
+
+The isolated lifecycle runner also samples the hunger and thirst modifiers before setting its known restore-test vitals. Measure whether the installed native player scheduler includes the fixture actor, then compare with a connected Deer Isle run. Natural decay, native consumption and goal recovery each require their own evidence.
 
 ## Source baseline and audit
 

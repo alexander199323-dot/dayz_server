@@ -6,10 +6,11 @@ import test from 'node:test';
 import { reportSoak } from './sgc_soak_report.mjs';
 import { summarizeThreads } from './sgc_thread_window_report.mjs';
 
-test('reconciles a continuous soak across midnight and counts warnings before the bridge starts', async t => {
+test('finds a unique delayed log pair and counts warnings across midnight', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sgc-soak-test-'));
-  const scriptLog = 'script_2026-11-26_23-59-00.log';
-  const rpt = 'DayZServer_x64_2026-11-26_23-59-00.RPT';
+  const scriptLog = 'script_2026-11-26_23-59-01.log';
+  const rpt = 'DayZServer_x64_2026-11-26_23-59-01.RPT';
+  const competingLogs = ['script_2026-11-26_23-59-02.log', 'DayZServer_x64_2026-11-26_23-59-02.RPT'];
   const file = 'soak.jsonl';
   const mismatch = "   PHYSICS   (E): LODShape: 'dz\\walls\\gate.p3d' was instanced with interaction layer 'AI' but now there is an attempt to load it with 'CHARACTER'.";
   const physicsError = '   PHYSICS   (E): Failed to load a shape.';
@@ -18,7 +19,9 @@ test('reconciles a continuous soak across midnight and counts warnings before th
     + ' max_timeslice_ms=' + gap + ' max_bridge_calls=1 max_bridge_ms=5 nearby_reuse_ms=0'
     + work + ' update=1,0,0 inventory=1,0,0 nearby=1,4,4 snapshot=1,0,0 bridge=1,5,5 nearby_query=1,3,3 gap_buckets=1:9,' + gap + ':1';
   t.after(async () => {
-    for (const path of [scriptLog, rpt, file]) await unlink(join(dir, path));
+    for (const path of [scriptLog, rpt, file, ...competingLogs]) {
+      await unlink(join(dir, path)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
     await rmdir(dir);
   });
   await writeFile(join(dir, scriptLog), [
@@ -51,7 +54,8 @@ test('reconciles a continuous soak across midnight and counts warnings before th
     '00:00:31.100' + mismatch,
   ].join('\n'));
   await writeFile(join(dir, file), [
-    { type: 'start', pid: 1, serverStart: '2026-11-26T23:59:00+01:00', scriptLog, rpt },
+    { type: 'start', pid: 1, serverStart: '2026-11-26T23:59:00+01:00',
+      scriptLog: 'script_2026-11-26_23-59-00.log', rpt: 'DayZServer_x64_2026-11-26_23-59-00.RPT' },
     { type: 'sample', uptime: 43, privateMiB: 400, players: 0, live: 30, loopbackQueryMs: 4 },
     { type: 'sample', uptime: 63, privateMiB: 412, players: null, live: 30, hostCpu: [{ logicalId: '0', busyPercent: 80 }],
       hostNetwork: { interfaces: 2, bytesPerSecond: 24000, packetsReceivedDiscarded: 2, counterResets: 0 } },
@@ -62,6 +66,7 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   ].map(value => JSON.stringify(value)).join('\n'));
   const report = await reportSoak(join(dir, file), dir);
   assert.equal(report.completed, true);
+  assert.deepEqual(report.logFiles, { scriptLog, rpt });
   assert.deepEqual(report.terrain.beforeFirstBridge, { clutter: 1, pond: 1 });
   assert.equal(report.terrain.clutter, 2);
   assert.equal(report.terrain.pond, 2);
@@ -93,6 +98,8 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   assert.equal(report.hostCounters.networkInterfaces.packetsReceivedDiscarded, 6);
   assert.equal(report.hostCounters.networkInterfaces.packetsOutboundErrors, 1);
   assert.equal(report.hostCounters.networkInterfaces.counterResets, 1);
+  for (const name of competingLogs) await writeFile(join(dir, name), '');
+  await assert.rejects(reportSoak(join(dir, file), dir), /unique DayZ script log and RPT/);
 });
 
 test('counts observed thread states and uses only adjacent CPU readings', () => {

@@ -16,7 +16,12 @@ $serverId = $server[0].Id
 $serverStart = $server[0].StartTime
 $profile = Join-Path $root 'profiles'
 $bridge = Join-Path $profile 'IsuSurvivor'
-$stamp = $serverStart.ToString('yyyy-MM-dd_HH-mm-ss')
+$stamps = @(foreach ($secondsAfterStart in 0..5) {
+    $possible = $serverStart.AddSeconds($secondsAfterStart).ToString('yyyy-MM-dd_HH-mm-ss')
+    if (Test-Path -LiteralPath (Join-Path $profile "DayZServer_x64_$possible.RPT") -PathType Leaf) { $possible }
+})
+if ($stamps.Count -ne 1) { throw 'Expected one DayZ RPT within five seconds of the production process start.' }
+$stamp = $stamps[0]
 $pbo = Join-Path $root '@IsuSurvivor\addons\IsuSurvivor.pbo'
 $dir = (New-Item -ItemType Directory -Force -Path (Join-Path $project 'build\sgc-soak')).FullName
 $name = 'soak-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 6) + '.jsonl'
