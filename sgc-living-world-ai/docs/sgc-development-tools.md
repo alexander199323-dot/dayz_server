@@ -58,6 +58,8 @@ The official Utes sample ran the distance-policy fixture with peaks of 1,583 MiB
 
 `tools/test_sgc_lod_lifecycle.ps1 -StageManifest <verified-stage.json>` checks the local prerequisites. Add `-Run` for the isolated living-body save, removal and restore sequence. The fixture checks the world entity count at each step, compares equipment and nested cargo, verifies saved vitals and placement, and rejects a duplicate restore. It needs the prepared Utes terrain and at least 4,950 MiB of available host memory at launch. It is separate from the distance-policy fixture and has no production activation path.
 
+The runner checks for a DayZ client and for `RustClient` at preflight, immediately before launch and while waiting for fixture results. Supply `-AdditionalGameProcess` with the process names of other games that share the host. The memory and zero-player checks also run throughout the fixture.
+
 Before seeding the restore test's known vitals, the lifecycle mission records two native metabolism observations at least 20 seconds apart. The result includes energy, water, player selection, modifier status, and whether the actor appears in the engine world player list and Expansion's scheduler array. A passing observation phase confirms that the fixture read the values. Inspect both observations for actual decay and compare against Deer Isle before changing any production modifier.
 
 ## Inference memory guard

@@ -262,6 +262,8 @@ export function verifyMaterialHandoff(offer, commandId, before, after) {
   if (![before.sender, before.recipient, after.sender, after.recipient].every(member =>
     member.live && Array.isArray(member.inventory))) return 'unconfirmed';
   if (!(after.sender.seq > before.sender.seq && after.recipient.seq > before.recipient.seq)) return 'unconfirmed';
+  if (!(after.recipient.uptime >= after.sender.uptime)) return 'unconfirmed';
+  if (before.recipient.command && before.recipient.command.id !== after.recipient.command?.id) return 'unconfirmed';
   const count = member => member.inventory.filter(item => item.classname === resource)
     .reduce((sum, item) => sum + materialQuantity(item), 0);
   if (count(before.sender) - count(after.sender) !== quantity
@@ -280,17 +282,29 @@ export function reserveMaterialHandoff(project, request) {
   return { ...project, pendingHandoff: request };
 }
 
+const handoffObservationMs = 25000;
+
+export function materialHandoffOpen(pending, now) {
+  return Boolean(pending && pending.verification !== 'expired' && Number.isFinite(pending.at)
+    && now >= pending.at && now < pending.at + handoffObservationMs);
+}
+
 export function reconcileMaterialHandoff(project, after, now) {
   const pending = project?.pendingHandoff;
-  const cmd = after?.sender?.command;
-  if (!pending || cmd?.id !== pending.id || cmd.action !== 'sgc_transfer_clan_material'
-    || !['done', 'failed'].includes(cmd.status)) return project;
-  if (verifyMaterialHandoff(pending.offer, pending.id, pending.before, after) === 'confirmed') {
+  if (!pending) return project;
+  const matchingReceipt = cmd => cmd?.id === pending.id && cmd.action === 'sgc_transfer_clan_material'
+    && ['done', 'failed'].includes(cmd.status);
+  const observed = after?.sender;
+  const sender = pending.afterSender ?? (matchingReceipt(observed?.command) ? observed : null);
+  const cmd = sender?.command;
+  const withinWindow = materialHandoffOpen(pending, now);
+  if (withinWindow && cmd && verifyMaterialHandoff(pending.offer, pending.id, pending.before,
+    { sender, recipient: after?.recipient }) === 'confirmed') {
     const existing = project.handoffs ?? [];
     return { ...project, pendingHandoff: null, handoffs: [...existing.slice(-29),
       { ...pending.offer, id: pending.id, at: now, detail: cmd.detail }] };
   }
-  if (cmd.status === 'failed' && !/unconfirmed/i.test(cmd.detail ?? '')) {
+  if (cmd?.status === 'failed' && !/unconfirmed/i.test(cmd.detail ?? '')) {
     const { from, to, resource } = pending.offer;
     const prior = (project.handoffFailures ?? []).filter(failure =>
       failure.from !== from || failure.to !== to || failure.resource !== resource);
@@ -298,6 +312,12 @@ export function reconcileMaterialHandoff(project, after, now) {
       from, to, resource, id: pending.id, at: now, retryAt: now + 120000, detail: cmd.detail,
     }] };
   }
-  if (pending.verification === 'required') return project;
-  return { ...project, pendingHandoff: { ...pending, verification: 'required', detail: cmd.detail ?? '' } };
+  if (!pending.afterSender && withinWindow && cmd) {
+    return { ...project, pendingHandoff: { ...pending, afterSender: sender, verification: 'required', detail: cmd.detail } };
+  }
+  if (!withinWindow && pending.verification !== 'expired') {
+    return { ...project, pendingHandoff: { ...pending, verification: 'expired',
+      detail: 'Handoff evidence window elapsed. Verify both inventories before retrying.' } };
+  }
+  return project;
 }

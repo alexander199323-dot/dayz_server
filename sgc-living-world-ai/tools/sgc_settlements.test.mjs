@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialHandoffOffers, nextSettlementMaterials, reconcileMaterialHandoff,
+import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialHandoffOffers, materialHandoffOpen, nextSettlementMaterials, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveMaterialHandoff, settlementOverview, settleConstructionStep, verifyMaterialHandoff } from './sgc_settlements.mjs';
 
@@ -35,15 +35,23 @@ test('a clan with enough aggregate material still shows shortages on the builder
 
 test('handoff verification requires an exact receipt and matching inventory movement on both agents', () => {
   const offer = { from: 'donor', to: 'builder', resource: 'Nail', quantity: 4 };
-  const snapshot = (slot, seq, quantity) => ({ slot, seq, live: true, inventory: [{ classname: 'Nail', quantity }] });
-  const before = { sender: snapshot('donor', 10, 4), recipient: snapshot('builder', 10, 3) };
+  const snapshot = (slot, seq, quantity) => ({ slot, seq, uptime: seq * 2, live: true, inventory: [{ classname: 'Nail', quantity }] });
+  const recipientCommand = { id: 'previous-recipient-action' };
+  const before = { sender: snapshot('donor', 10, 4),
+    recipient: { ...snapshot('builder', 10, 3), command: recipientCommand } };
   const after = { sender: { ...snapshot('donor', 11, 0),
     command: { id: 'transfer', action: 'sgc_transfer_clan_material', status: 'done' } },
-  recipient: snapshot('builder', 11, 7) };
+  recipient: { ...snapshot('builder', 11, 7), command: recipientCommand } };
   assert.equal(verifyMaterialHandoff(offer, 'transfer', before, after), 'confirmed');
   assert.equal(verifyMaterialHandoff(offer, 'old', before, after), 'unconfirmed');
-  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after, recipient: snapshot('builder', 11, 3) }), 'unconfirmed');
-  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after, recipient: snapshot('builder', 10, 7) }), 'unconfirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after,
+    recipient: { ...snapshot('builder', 11, 3), command: recipientCommand } }), 'unconfirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after,
+    recipient: { ...after.recipient, seq: 10 } }), 'unconfirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after,
+    recipient: { ...after.recipient, uptime: after.sender.uptime - 0.1 } }), 'unconfirmed');
+  assert.equal(verifyMaterialHandoff(offer, 'transfer', before, { ...after,
+    recipient: { ...after.recipient, command: { id: 'different-recipient-action' } } }), 'unconfirmed');
 });
 
 test('handoff offers cover a real deficit with one whole usable stack and preserve donor needs', () => {
@@ -72,20 +80,30 @@ test('a durable handoff verifies both inventories after reload and holds uncerta
   const paper = { classname: 'Paper', quantity: 0, health: 50 };
   const start = (slot, inventory) => ({ slot, live: true, inventory, seq: 10 });
   const before = { sender: start('one', [paper]), recipient: start('two', []) };
-  const request = { id: 'transfer', offer, before };
+  const request = { id: 'transfer', offer, before, at: 0 };
   const saved = JSON.parse(JSON.stringify(reserveMaterialHandoff({ members }, request)));
   assert.equal(reserveMaterialHandoff(saved, { ...request, id: 'other' }), saved);
   const after = {
-    sender: { ...before.sender, inventory: [], seq: 11,
+    sender: { ...before.sender, inventory: [], seq: 11, uptime: 21,
       command: { id: request.id, action: 'sgc_transfer_clan_material', status: 'done' } },
-    recipient: { ...before.recipient, inventory: [paper], seq: 12 },
+    recipient: { ...before.recipient, inventory: [paper], seq: 12, uptime: 22 },
   };
   const late = reconcileMaterialHandoff(saved, { ...after, recipient: before.recipient }, 1);
   assert.equal(late.pendingHandoff.verification, 'required');
   assert.equal(late.handoffs, undefined);
-  const complete = reconcileMaterialHandoff(late, after, 2);
+  const reloaded = JSON.parse(JSON.stringify(late));
+  const newerSender = { ...after.sender, seq: 12, command: { id: 'urgent-action' } };
+  const complete = reconcileMaterialHandoff(reloaded, { ...after, sender: newerSender }, 2);
   assert.equal(complete.pendingHandoff, null);
   assert.deepEqual(complete.handoffs.map(({ resource, quantity }) => [resource, quantity]), [['Paper', 1]]);
+  assert.equal(reconcileMaterialHandoff(complete, after, 3), complete);
+  assert.equal(materialHandoffOpen(late.pendingHandoff, 24999), true);
+  const expired = reconcileMaterialHandoff(reloaded, after, 25000);
+  assert.equal(expired.pendingHandoff.verification, 'expired');
+  assert.equal(expired.handoffs, undefined);
+  assert.equal(materialHandoffOpen(expired.pendingHandoff, 24999), false);
+  assert.equal(reconcileMaterialHandoff(expired, after, 25001), expired);
+  assert.equal(reconcileMaterialHandoff(saved, { sender: null, recipient: null }, 25000).pendingHandoff.verification, 'expired');
   const refused = reconcileMaterialHandoff(saved, { ...before, sender: { ...before.sender,
     command: { id: request.id, action: 'sgc_transfer_clan_material', status: 'failed', detail: 'No cargo space' },
   } }, 300);

@@ -130,6 +130,8 @@
           : 'Tilldelad placering · ' + project.placement.slot)] : []),
         ...(project.confirmedHandoffs ?? []).slice(-3).map(handoff =>
           row('Levererat · ' + handoff.resource + ' ×' + handoff.quantity + ' till ' + handoff.to)),
+        ...(project.handoff ? [row('Överlämning · ' + project.handoff.resource + ' till ' + project.handoff.to
+          + (project.handoff.verification === 'expired' ? ' · ' + project.handoff.detail : ' · verifieras'))] : []),
         ...(project.handoffFailures ?? []).map(failure =>
           row('Överlämning misslyckades · ' + failure.resource + ' · ' + failure.detail)),
       );

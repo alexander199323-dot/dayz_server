@@ -1,6 +1,7 @@
 param(
     [string]$StageManifest = (Join-Path $PSScriptRoot '../build/sgc-perf-release-261127/candidate.json'),
     [ValidateRange(133,199)][int]$Instance = 133,
+    [string[]]$AdditionalGameProcess = @('RustClient'),
     [switch]$Run
 )
 
@@ -29,11 +30,16 @@ $live = @(Get-Process DayZServer_x64 | Where-Object Path -eq (Join-Path $serverR
 if ($live.Count -ne 1) { throw 'Expected one running production DayZ server.' }
 $livePid = $live[0].Id
 $lastSafetyCheck = [DateTime]::MinValue
+$gameProcesses = @('DayZ_x64') + @($AdditionalGameProcess | Where-Object { $_ })
+
+function Assert-NoGameClient {
+    $running = Get-Process -Name $gameProcesses -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($running) { throw "A gameplay client is running: $($running.ProcessName)." }
+}
 
 function Assert-Host([int]$MinimumMiB) {
-    if (!(Get-Process -Id $livePid -ErrorAction SilentlyContinue) -or (Get-Process DayZ_x64 -ErrorAction SilentlyContinue)) {
-        throw 'Production or the gameplay client changed.'
-    }
+    Assert-NoGameClient
+    if (!(Get-Process -Id $livePid -ErrorAction SilentlyContinue)) { throw 'The production DayZ process changed.' }
     $players = & node $query
     if ($LASTEXITCODE -or [string]$players -ne '0') { throw 'Production is occupied or its game query is unavailable.' }
     $available = [int](Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes
@@ -95,6 +101,7 @@ $job = $null
 $proof = [ordered]@{from=$at.ToString('o');run=$tag;stageSha256=$spec.SHA256;peakMiB=0;passed=$false;receipts=@();checks=@()}
 
 function Assert-Fixture {
+    Assert-NoGameClient
     $process.Refresh()
     if ($process.HasExited) { throw "The isolated DayZ process exited with $($process.ExitCode)." }
     $proof.peakMiB = [Math]::Max($proof.peakMiB, [Math]::Round($process.PrivateMemorySize64 / 1MB))
@@ -168,6 +175,7 @@ function Read-ArchiveSignature {
 }
 
 try {
+    Assert-NoGameClient
     $process = Start-Process @launch
     $job = [SgcDiagnosticJob]::new($process.Handle,[uint64]($cap * 1MB))
     $process.PriorityClass = 'BelowNormal'

@@ -10,7 +10,7 @@ import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
-import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits, materialHandoffOffers, reconcileMaterialHandoff,
+import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits, materialHandoffOffers, materialHandoffOpen, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveMaterialHandoff, settleConstructionStep } from './sgc_settlements.mjs';
 import { link, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -225,8 +225,8 @@ async function assignBuilder(agent, goal, site) {
 
 function handoffObservation(slot, entry, resource) {
   if (!freshAlive(entry)) return null;
-  const { seq, command, inventory } = entry.snapshot;
-  return { slot, seq, command, live: true, inventory: inventory.filter(item => item.classname === resource) };
+  const { seq, uptime, command, inventory } = entry.snapshot;
+  return { slot, seq, uptime, command, live: true, inventory: inventory.filter(item => item.classname === resource) };
 }
 
 async function offerHandoff(agent, entry, ledger) {
@@ -340,18 +340,21 @@ async function act(agent) {
     await savePlannerJson(constructionPath(agent.team), shared);
     constructionLedgers.set(agent.team, shared);
   }
-  const delivery = shared?.pendingHandoff;
-  if (delivery?.offer.from === agent.slot && entry?.snapshot.command.id === delivery.id
-    && ['done', 'failed'].includes(entry.snapshot.command.status)) {
+  let delivery = shared?.pendingHandoff;
+  if (delivery?.offer.from === agent.slot) {
     const { to, resource } = delivery.offer;
+    const command = entry?.snapshot.command;
+    const observingPeer = materialHandoffOpen(delivery, Date.now())
+      && (delivery.afterSender?.command?.status === 'done' || (command?.id === delivery.id && command.status === 'done'));
     const after = {
       sender: handoffObservation(agent.slot, entry, resource),
-      recipient: handoffObservation(to, await readSlot(to), resource),
+      recipient: observingPeer ? handoffObservation(to, await readSlot(to), resource) : null,
     };
     const reconciled = reconcileMaterialHandoff(shared, after, Date.now());
     if (reconciled !== shared) {
       await savePlannerJson(constructionPath(agent.team), reconciled);
       constructionLedgers.set(agent.team, reconciled);
+      delivery = reconciled.pendingHandoff;
     }
   }
   const heldClaims = clanReservations.get(agent.team);
@@ -376,10 +379,10 @@ async function act(agent) {
   if (!freshAlive(latest) || latest.snapshot.command.id !== command.id || latest.snapshot.npc.fighting) return;
 
   const receipt = terminalReceipt(agent.pending, command);
-  if (receipt) {
+  const awaitingHandoff = delivery?.id === receipt?.id && materialHandoffOpen(delivery, Date.now());
+  if (receipt && !awaitingHandoff) {
     if (receipt.goal === 'deliver_clan_material' && receipt.status === 'done'
       && !constructionLedgers.get(agent.team)?.handoffs?.some(handoff => handoff.id === receipt.id)) {
-      if (delivery?.id === receipt.id && Date.now() - delivery.at < 12000) return;
       receipt.status = 'failed';
       receipt.detail = 'The handoff requires confirmation in both inventories.';
     }
@@ -751,7 +754,8 @@ async function act(agent) {
     'produce_build_material', 'gather_recipe_input', 'approach_timber_source', 'seek_base_material'];
   const urgent = survivalGoal(survival, actions);
   const interruption = survival?.need ?? urgent;
-  if (!interruption && delivery?.offer.to === agent.slot && Date.now() - delivery.at < 15000) return;
+  if (!interruption && materialHandoffOpen(delivery, Date.now())
+    && (delivery.offer.from === agent.slot || delivery.offer.to === agent.slot)) return;
   const proposal = !interruption && await offerHandoff(agent, entry, ledger);
   if (proposal) actions.set('deliver_clan_material', {
     action: 'sgc_transfer_clan_material', text: proposal.offer.resource, target: proposal.offer.to,
