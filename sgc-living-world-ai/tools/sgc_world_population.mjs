@@ -8,6 +8,7 @@ import { materialExpedition, nextExpeditionStep, recordExpeditionStep, rememberW
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
+import { readSurvivorSnapshot } from './sgc_snapshots.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
 import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits, materialHandoffOffers, materialHandoffOpen, reconcileMaterialHandoff,
@@ -110,14 +111,8 @@ const roster = Array.from({ length: target - anchors.length }, (_, i) => {
   return agent;
 });
 
-async function readSlot(slot) {
-  const path = resolve(bridge, 'state_' + slot + '.json');
-  try {
-    const [json, file] = await Promise.all([readFile(path, 'utf8'), stat(path)]);
-    return { snapshot: JSON.parse(json), written: file.mtimeMs };
-  } catch {
-    return null;
-  }
+function readSlot(slot) {
+  return readSurvivorSnapshot(resolve(bridge, 'state_' + slot + '.json'));
 }
 
 function freshAlive(entry) {
@@ -1092,7 +1087,7 @@ async function bringOnline() {
   const active = [];
   for (let i = 0; i < roster.length; i += 5) {
     const cohort = roster.slice(i, i + 5);
-    await Promise.all(cohort.map(async agent => {
+    const admitted = (await Promise.all(cohort.map(async agent => {
       const memory = await readFile(resolve(bridge, 'sgc_world_memory_' + agent.slot + '.json'), 'utf8').then(JSON.parse).catch(() => null);
       agent.lastFind = memory?.recent?.findLast(entry => entry.status !== 'failed');
       agent.headquarters = memory?.headquarters;
@@ -1107,6 +1102,7 @@ async function bringOnline() {
       agent.nextPileApproachAt = memory?.nextPileApproachAt;
       for (const entry of memory?.recent ?? []) if (entry.status !== 'failed') rememberTeamFind(agent, entry);
       const live = await readSlot(agent.slot);
+      if (live === undefined || (live && Date.now() - live.written >= 8000)) return null;
       const pending = memory?.pendingAction ?? memory?.pendingExpedition;
       if (pending?.id && live?.snapshot.command.id === pending.id) agent.pending = pending;
       const build = constructionLedgers.get(agent.team)?.pendingPlacement;
@@ -1118,10 +1114,10 @@ async function bringOnline() {
         agent.pending = { id: delivery.id, goal: 'deliver_clan_material' };
       }
       if (freshAlive(live)) {
-        if (live.snapshot.npc.sgc_team === agent.team && live.snapshot.npc.sgc_faction === agent.faction) return;
+        if (live.snapshot.npc.sgc_team === agent.team && live.snapshot.npc.sgc_faction === agent.faction) return agent;
         const id = await issue(agent.slot, rosterCommand(agent, 'sgc_assign_world_squad'));
         await waitForSpawn(agent, id);
-        return;
+        return agent;
       }
       const existing = await stat(savePath(agent.slot)).catch(() => null);
       if (existing) {
@@ -1130,15 +1126,16 @@ async function bringOnline() {
       } else {
         await spawnFromExpansion(agent);
       }
-    }));
-    active.push(...cohort);
+      return agent;
+    }))).filter(Boolean);
+    active.push(...admitted);
     await delay(4000);
     const anchorCount = (await Promise.all(anchors.map(readSlot))).filter(freshAlive).length;
     if (await status(active) < anchorCount + active.length - 2) {
       console.error('Population expansion paused because a cohort did not stay healthy');
       break;
     }
-    for (const agent of cohort) {
+    for (const agent of admitted) {
       try { await act(agent); } catch (error) { console.error(agent.slot + ': ' + error.message); }
     }
   }
