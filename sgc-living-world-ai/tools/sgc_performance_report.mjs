@@ -20,6 +20,7 @@ export async function* readFrameWindows(path, first = 0, last = Infinity) {
       clock: line.match(/^\s*(\d{1,2}:\d{2}:\d{2}(?:\.\d+)?)/)?.[1],
       mode: row.mode, end, seconds, histogram, frames: Number(row.frames), over50: Number(row.over50), over100: Number(row.over100),
       maxGapMs: Number(row.max_gap_ms), maxTimesliceMs: Number(row.max_timeslice_ms),
+      worstGapEndOffsetMs: row.worst_gap_end_offset_ms === undefined ? null : Number(row.worst_gap_end_offset_ms),
       maxBridgeCallsPerFrame: Number(row.max_bridge_calls), maxBridgeMsPerFrame: Number(row.max_bridge_ms),
       worstGapWork: row.worst_gap_bridge_calls === undefined ? null : {
         bridgeCalls: Number(row.worst_gap_bridge_calls), bridgeMs: Number(row.worst_gap_bridge_ms), nativeQueryMs: Number(row.worst_gap_query_ms),

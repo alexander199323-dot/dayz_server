@@ -120,6 +120,19 @@ function windowAt(windows, at) {
   if (window && at > window.from) return window;
 }
 
+function worstGapRange(frame, from, until) {
+  const offset = frame.worstGapEndOffsetMs;
+  if (!Number.isFinite(offset) || offset < 0 || !Number.isFinite(frame.maxGapMs) || frame.maxGapMs <= 0
+    || offset + frame.maxGapMs > until - from + 1) return null;
+  const end = until - offset;
+  return { from: Math.max(from, end - frame.maxGapMs), until: end, terrainWarnings: 0, physicsErrors: 0, expansionStorageHitches: 0 };
+}
+
+function countWorstGapEvent(window, at, kind) {
+  const gap = window.worstGap;
+  if (gap && at > gap.from && at <= gap.until) gap[kind]++;
+}
+
 function pairClientWindows(client, timeline, windows) {
   const pairs = windows
     .filter(window => window.from >= timeline.from && window.until <= timeline.until)
@@ -176,7 +189,8 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     if (!frame.clock) continue;
     const until = timingClock(frame.clock);
     if (frame.end - frame.seconds < first) continue;
-    windows.push({ ...frame, until, from: until - frame.seconds * 1000, clutter: 0, pond: 0, physicsErrors: 0,
+    const from = until - frame.seconds * 1000;
+    windows.push({ ...frame, until, from, worstGap: worstGapRange(frame, from, until), clutter: 0, pond: 0, physicsErrors: 0,
       storageHitches: { count: 0, totalMs: 0, maxMs: 0 } });
   }
 
@@ -194,6 +208,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     const window = windowAt(windows, at);
     if (!window) continue;
     window.storageHitches.count++;
+    countWorstGapEvent(window, at, 'expansionStorageHitches');
     window.storageHitches.totalMs += ms;
     window.storageHitches.maxMs = Math.max(window.storageHitches.maxMs, ms);
   }
@@ -216,6 +231,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
       physics.errors++;
       physics.messageBytes += Buffer.byteLength(line);
       window.physicsErrors++;
+      countWorstGapEvent(window, at, 'physicsErrors');
       const mismatch = line.match(/LODShape: '([^']+)' was instanced with interaction layer '([^']+)'.+attempt to load it with '([^']+)'/);
       if (mismatch) {
         const [, asset, originalLayer, requestedLayer] = mismatch;
@@ -235,6 +251,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     terrain[type]++;
     terrain.messageBytes += Buffer.byteLength(line);
     window[type]++;
+    countWorstGapEvent(window, at, 'terrainWarnings');
     const second = Math.floor(at / 1000);
     const count = (warningSeconds.get(second) ?? 0) + 1;
     warningSeconds.set(second, count);
@@ -259,6 +276,8 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     until: new Date(window.until).toISOString(), uptime: window.end, maxGapMs: window.maxGapMs, over50: window.over50,
     maxBridgeBatchMs: window.maxBridgeMsPerFrame, maxNativeQueryMs: window.phases.nearby_query?.[2] ?? null,
     ...(window.worstGapWork && { worstGapWork: window.worstGapWork }),
+    ...(window.worstGap && { worstGapLogEvents: { ...window.worstGap,
+      from: new Date(window.worstGap.from).toISOString(), until: new Date(window.worstGap.until).toISOString() } }),
     terrainWarnings: window.clutter + window.pond,
     physicsErrors: window.physicsErrors,
     expansionStorageHitches: window.storageHitches.count,

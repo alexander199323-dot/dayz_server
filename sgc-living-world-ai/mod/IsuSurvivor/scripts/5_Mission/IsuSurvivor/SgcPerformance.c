@@ -41,6 +41,7 @@ class SgcPerformance
 	private static int s_FramesOver50Ms;
 	private static int s_FramesOver100Ms;
 	private static float s_MaxGapMs;
+	private static float s_MaxGapEnded;
 	private static int s_MaxGapBridgeCalls;
 	private static float s_MaxGapBridgeMs;
 	private static float s_MaxGapQueryMs;
@@ -223,6 +224,7 @@ class SgcPerformance
 		if (gapMs > s_MaxGapMs)
 		{
 			s_MaxGapMs = gapMs;
+			s_MaxGapEnded = now;
 			s_MaxGapBridgeCalls = s_BridgeCallsThisFrame;
 			s_MaxGapBridgeMs = s_BridgeMsThisFrame;
 			s_MaxGapQueryMs = s_QueryMsThisFrame;
@@ -300,6 +302,8 @@ class SgcPerformance
 			mode = "staggered";
 
 		string gapWork = " worst_gap_bridge_calls=" + s_MaxGapBridgeCalls.ToString() + " worst_gap_bridge_ms=" + s_MaxGapBridgeMs.ToString() + " worst_gap_query_ms=" + s_MaxGapQueryMs.ToString();
+		float gapEndOffsetMs = (now - s_MaxGapEnded) * 1000.0;
+		gapWork += " worst_gap_end_offset_ms=" + gapEndOffsetMs.ToString();
 		if (s_MaxGapBeforeMissionMs >= 0.0)
 			gapWork += " worst_gap_before_mission_ms=" + s_MaxGapBeforeMissionMs.ToString() + " worst_gap_mission_parent_ms=" + s_MaxGapParentMs.ToString();
 		if (s_MaxGapCeMeasured)

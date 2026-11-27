@@ -30,13 +30,13 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
     '23:59:55.000 SCRIPT : [ExpansionEntityStorage] HITCH: 16ms',
     performance('23:59:59.000', 59, 60),
     ' 0:00:04.000 SCRIPT : [ExpansionEntityStorage] HITCH: 13ms',
-    '00:00:12.000 SCRIPT : [ExpansionEntityStorage] HITCH: 18ms',
+    '00:00:12.970 SCRIPT : [ExpansionEntityStorage] HITCH: 18ms',
     performance('00:00:14.000', 74, 70, ' worst_gap_bridge_calls=1 worst_gap_bridge_ms=4 worst_gap_query_ms=3'
-      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 checkpoint=1,0.5,0.5'
+      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 worst_gap_end_offset_ms=1000 checkpoint=1,0.5,0.5'
       + ' worst_gap_expansion_ce_calls=2 worst_gap_expansion_ce_ms=8 expansion_ce=3,12,7'
       + ' worst_gap_snapshot_ms=1 worst_gap_snapshot_json_ms=0.4 worst_gap_snapshot_io_ms=0.6'
       + ' snapshot_json=1,0.4,0.4 snapshot_io=1,0.6,0.6'),
-    performance('00:00:29.000', 89, 60),
+    performance('00:00:29.000', 89, 60, ' worst_gap_end_offset_ms=15000'),
     '00:00:31.000 SCRIPT : [ExpansionEntityStorage] HITCH: 32ms',
   ].join('\n'));
   await writeFile(join(dir, rpt), [
@@ -44,12 +44,13 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
     "23:59:02.000 ENTITY (W): Unknown object class 'pond' stock.p3d",
     '23:59:03.000' + mismatch,
     "23:59:59.000 ENTITY (W): Unknown object class 'clutter' stock.p3d",
-    " 0:00:00.100 ENTITY (W): Unknown object class 'pond' stock.p3d",
+    " 0:00:00.100 MAP    (I): Terrain loaded",
     "23:59:58.999 ENTITY (W): Unknown object class 'clutter' stock.p3d",
     ' 0:00:00.150' + mismatch,
-    "00:00:00.200 ENTITY (W): Unknown object class 'pond' stock.p3d",
-    '00:00:00.250' + physicsError,
     '00:00:00.300' + mismatch,
+    "00:00:12.900 ENTITY (W): Unknown object class 'pond' stock.p3d",
+    '00:00:12.931' + physicsError,
+    "00:00:12.945 ENTITY (W): Unknown object class 'pond' stock.p3d",
     "00:00:31.000 ENTITY (W): Unknown object class 'clutter' stock.p3d",
     '00:00:31.100' + mismatch,
   ].join('\n'));
@@ -77,6 +78,11 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
   assert.equal(report.worstWindows[0].physicsErrors, 3);
   assert.deepEqual(report.expansionStorage, { count: 3, totalMs: 47, maxMs: 18, hitchCountVsMaxGap: 0.87 });
   assert.equal(report.worstWindows[0].expansionStorageHitches, 2);
+  assert.deepEqual(report.worstWindows[0].worstGapLogEvents, {
+    from: '2026-11-26T23:00:12.930Z', until: '2026-11-26T23:00:13.000Z',
+    terrainWarnings: 1, physicsErrors: 1, expansionStorageHitches: 1,
+  });
+  assert.ok(report.worstWindows.slice(1).every(window => !window.worstGapLogEvents));
   assert.equal(report.timings[0].seconds, 45);
   assert.equal(report.timings[0].phases.nearby_query.calls, 3);
   assert.deepEqual(report.timings[0].phases.checkpoint, { calls: 1, totalMs: 0.5, maxMs: 0.5, meanMs: 0.5 });
