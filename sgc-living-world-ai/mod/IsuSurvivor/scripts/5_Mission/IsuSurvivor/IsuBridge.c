@@ -71,6 +71,8 @@ class IsuBridge
 	private string m_CmdId;
 	private string m_CmdAction;
 	private bool m_SgcPreciseMove;
+	private string m_SgcHandoffTargetSlot;
+	private float m_SgcHandoffDeadline;
 	private string m_CmdStatus;
 	private string m_CmdDetail;
 	private string m_SgcBuildReceiptId;
@@ -604,6 +606,7 @@ class IsuBridge
 		m_SgcBuildReceiptId = "";
 		m_SgcBuildMaterialsUsed = null;
 		m_SgcPreciseMove = false;
+		m_SgcHandoffTargetSlot = "";
 		m_CmdDetail = "";
 		ReleaseClaim();
 		m_PickupItem = null;
@@ -1131,7 +1134,18 @@ class IsuBridge
 		if (!NpcReadyOnFoot())
 			return;
 
-		vector target = ResolvePos(cmd);
+		vector target;
+		if (cmd.text == "sgc_handoff_approach")
+		{
+			if (!SgcHandoffApproachPosition(cmd.target, target) || !StartWalk(target))
+				return;
+			m_SgcPreciseMove = true;
+			m_SgcHandoffTargetSlot = cmd.target;
+			m_SgcHandoffDeadline = m_CmdStartTime + 28.0;
+			m_CmdStatus = "running";
+			return;
+		}
+		target = ResolvePos(cmd);
 		bool precise = cmd.text == "sgc_timber_approach" && (SgcWorldSlot() || m_Id == "viktor" || m_Id == "hanna");
 		if (precise && Dist2D(m_Npc.GetPosition(), target) > 20.0)
 		{
@@ -1228,6 +1242,8 @@ class IsuBridge
 		m_HuntTarget = null;
 		m_CmdId = "player_goto";
 		m_CmdAction = "move_to";
+		m_SgcHandoffTargetSlot = "";
+		m_SgcPreciseMove = false;
 		m_CmdDetail = "";
 		if (pos[1] <= 0)
 			pos[1] = GetGame().SurfaceY(pos[0], pos[2]);
@@ -5118,16 +5134,57 @@ class IsuBridge
 	// Eigene Aussage an ALLE Agenten zustellen - Funkgeraete-Fiktion, wie
 	// beim Spieler-Chat (OnChatAll). Mit dem alten 60-m-Limit verstummte
 	// die Gruppe, sobald sie sich zum Looten verteilte.
+	private IsuBridge SgcAvailableClanPeer(string slot, float reach)
+	{
+		IsuBridge peer;
+		if (!SgcWorldSlot() || m_SgcTeam.IndexOf("sgc-squad-") != 0 || !s_Instances.Find(slot, peer) || !peer || peer == this || !peer.SgcWorldSlot() || peer.m_SgcTeam != m_SgcTeam || !peer.m_Npc || !peer.m_Npc.IsAlive())
+			return null;
+		if (m_Npc.IsUnconscious() || m_Npc.m_eAI_IsFightingFSM || peer.m_Npc.IsUnconscious() || peer.m_Npc.IsInTransport() || peer.m_Npc.m_eAI_IsFightingFSM || peer.m_CmdStatus == "running" || vector.Distance(m_Npc.GetPosition(), peer.m_Npc.GetPosition()) > reach)
+			return null;
+		return peer;
+	}
+
+	private bool SgcHandoffApproachPosition(string slot, out vector target)
+	{
+		m_CmdStatus = "failed";
+		m_CmdDetail = "Clan delivery requires a nearby available clan member on foot";
+		IsuBridge peer = SgcAvailableClanPeer(slot, 18.0);
+		if (!peer || m_Npc.IsBleeding() || peer.m_Npc.IsBleeding())
+			return false;
+		vector from = m_Npc.GetPosition();
+		vector peerPosition = peer.m_Npc.GetPosition();
+		float horizontal = Dist2D(from, peerPosition);
+		if (horizontal <= 1.0 || Math.AbsFloat(from[1] - peerPosition[1]) > 0.65)
+			return false;
+		vector direction = from - peerPosition;
+		direction[1] = 0;
+		vector request = peerPosition + direction * (1.0 / horizontal);
+		m_CmdDetail = "No dry, clear ground near the planned waypoint for the clan delivery";
+		if (!SgcSpawnClearance.GroundAt(request, target))
+			return false;
+		if (Math.AbsFloat(target[1] - peerPosition[1]) > 0.45 || !SgcSpawnClearance.BodyClear(target, m_Npc))
+			return false;
+		m_CmdDetail = "";
+		return true;
+	}
+
+	private void StopSgcHandoffApproach()
+	{
+		if (!m_Npc.m_eAI_IsFightingFSM && !m_Npc.IsInTransport() && !m_Npc.IsUnconscious())
+			CmdStop();
+		m_SgcHandoffTargetSlot = "";
+		m_CmdStatus = "failed";
+		m_CmdDetail = "Clan delivery approach interrupted or its meeting point is no longer reachable";
+	}
+
 	private void SgcTransferClanMaterial(IsuCommand cmd)
 	{
 		if (!NpcReadyOnFoot())
 			return;
 		m_CmdStatus = "failed";
 		m_CmdDetail = "Clan material handoff requires two nearby available clan members";
-		IsuBridge peer;
-		if (!SgcWorldSlot() || m_SgcTeam.IndexOf("sgc-squad-") != 0 || !s_Instances.Find(cmd.target, peer) || peer == this || !peer.SgcWorldSlot() || peer.m_SgcTeam != m_SgcTeam || !peer.m_Npc || !peer.m_Npc.IsAlive())
-			return;
-		if (m_Npc.IsUnconscious() || m_Npc.m_eAI_IsFightingFSM || peer.m_Npc.IsUnconscious() || peer.m_Npc.IsInTransport() || peer.m_Npc.m_eAI_IsFightingFSM || peer.m_CmdStatus == "running" || vector.Distance(m_Npc.GetPosition(), peer.m_Npc.GetPosition()) > 2.0)
+		IsuBridge peer = SgcAvailableClanPeer(cmd.target, 2.0);
+		if (!peer)
 			return;
 		string material = cmd.text;
 		if (material != "Paper" && material != "Nail" && material != "WoodenPlank" && material != "WoodenLog" && material != "MetalPlate" && material != "MetalWire")
@@ -8321,6 +8378,22 @@ class IsuBridge
 			return;
 		}
 
+		IsuBridge deliveryPeer;
+		if (m_CmdAction == "move_to" && m_SgcHandoffTargetSlot != "")
+		{
+			deliveryPeer = SgcAvailableClanPeer(m_SgcHandoffTargetSlot, 18.0);
+			if (!deliveryPeer || m_Npc.IsInTransport() || m_Npc.IsBleeding() || deliveryPeer.m_Npc.IsBleeding() || GetGame().GetTickTime() >= m_SgcHandoffDeadline)
+			{
+				StopSgcHandoffApproach();
+				return;
+			}
+			if (vector.Distance(m_MoveTarget, deliveryPeer.m_Npc.GetPosition()) > 1.75)
+			{
+				StopSgcHandoffApproach();
+				return;
+			}
+		}
+
 		// Pickup-Ziel kann zwischenzeitlich verschwinden: jedes eAI-Aufheben
 		// ist Clone+Delete, was unsere Referenz nullt, obwohl ein gleiches
 		// Item oft weiter daliegt. EINMAL neu suchen, bevor wir aufgeben.
@@ -8397,6 +8470,15 @@ class IsuBridge
 
 		if (dist < arriveDist)
 		{
+			if (deliveryPeer)
+			{
+				if (vector.Distance(m_Npc.GetPosition(), deliveryPeer.m_Npc.GetPosition()) > 2.0)
+				{
+					StopSgcHandoffApproach();
+					return;
+				}
+				m_SgcHandoffTargetSlot = "";
+			}
 			OnWalkArrived();
 			return;
 		}

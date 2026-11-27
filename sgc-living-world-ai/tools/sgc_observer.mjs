@@ -2,7 +2,7 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { agentProfile } from './sgc_agent_profiles.mjs';
 import { observerJsonCache } from './sgc_observer_cache.mjs';
-import { nextSettlementMaterials, settlementOverview } from './sgc_settlements.mjs';
+import { activeHandoffApproach, nextSettlementMaterials, settlementOverview } from './sgc_settlements.mjs';
 
 const directory = new URL('../../profiles/IsuSurvivor/', import.meta.url);
 const readAuxiliary = process.env.SGC_OBSERVER_AUX_CACHE === '1'
@@ -96,6 +96,7 @@ async function sample() {
     const [ledger, construction] = await Promise.all([readLedger('sgc_reservations_'), readLedger('sgc_construction_')]);
     const confirmedConstruction = construction?.version === 1 && Array.isArray(construction.completed) ? construction.completed : [];
     const pendingHandoff = construction?.version === 1 ? construction.pendingHandoff : null;
+    const approach = construction?.version === 1 ? activeHandoffApproach(construction, now) : null;
     const candidate = construction?.version === 1 ? construction.builderAssignment : null;
     const members = agents.filter(agent => agent.team === project.team);
     const nextBuild = nextSettlementMaterials({ completed: confirmedConstruction }, members, costs);
@@ -109,6 +110,7 @@ async function sample() {
       siteAttempts: construction?.version === 1 ? construction.siteAttempt ?? 0 : 0,
       handoff: pendingHandoff ? { ...pendingHandoff.offer, verification: pendingHandoff.verification ?? 'pending',
         detail: pendingHandoff.detail ?? null } : null,
+      handoffApproach: approach ? { from: approach.from, to: approach.to, resource: approach.resource } : null,
       confirmedHandoffs: construction?.version === 1 && Array.isArray(construction.handoffs) ? construction.handoffs : [],
       handoffFailures: construction?.version === 1 ? (construction.handoffFailures ?? []).slice(-3) : [],
       builderAssignment,

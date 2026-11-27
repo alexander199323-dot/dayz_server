@@ -226,13 +226,14 @@ export function assignSettlementBuilder(project, members, stage, position, now) 
   return { ...project, builderAssignment: selected && { ...selected, stage, selectedAt: now } };
 }
 
-export function materialHandoffOffers(recipient, members, deficits) {
+export function materialHandoffOffers(recipient, members, deficits, maxDistance = 2) {
   if (!recipient?.live || recipient.fighting || recipient.bleeding || !recipient.position) return [];
   return members.flatMap(donor => {
     if (donor.slot === recipient.slot || donor.team !== recipient.team || !donor.live
       || donor.fighting || donor.bleeding || !donor.position || !donor.profile) return [];
-    const distance = Math.hypot(donor.position.x - recipient.position.x, donor.position.z - recipient.position.z);
-    if (distance > 2) return [];
+    const distance = Math.hypot(donor.position.x - recipient.position.x, donor.position.z - recipient.position.z,
+      (donor.position.y ?? 0) - (recipient.position.y ?? 0));
+    if (!Number.isFinite(distance) || distance > maxDistance) return [];
     const { traits } = donor.profile;
     if (traits.loyalty - traits.greed * 0.4 - traits.independence * 0.2 < 20) return [];
     return Object.entries(deficits).flatMap(([resource, need]) => {
@@ -249,6 +250,53 @@ export function materialHandoffOffers(recipient, members, deficits) {
       return [{ from: donor.slot, to: recipient.slot, resource, quantity }];
     });
   });
+}
+
+export function planClanHandoff(project, { donor, recipient, requirements, tool, builder, observed, enabled, now }) {
+  const position = recipient.position;
+  const dx = donor.position.x - position.x;
+  const dz = donor.position.z - position.z;
+  const horizontal = Math.hypot(dx, dz);
+  const height = Math.abs(donor.position.y - position.y);
+  const distance = Math.hypot(horizontal, height);
+  const activeApproach = activeHandoffApproach(project, now);
+  if (activeApproach && (activeApproach.from !== donor.slot || activeApproach.to !== recipient.slot)) return null;
+
+  const holds = actor => actor.inventory.some(item => item.classname === tool && item.health > 0);
+  const forBuilder = enabled && builder === recipient.slot && tool && holds(recipient);
+  const isRunner = forBuilder && donor.slot !== builder && donor.goalPlan?.status === 'active'
+    && donor.goalPlan.projectId === project.projectId && !holds(donor);
+  const canApproach = forBuilder && observed && !activeApproach && height <= 0.65 && horizontal > 1;
+  const runner = isRunner ? { ...donor,
+    goalPlan: { ...donor.goalPlan, missing: donor.goalPlan.missing?.filter(item => item === 'Paper') },
+    materialReserve: { Paper: donor.materialReserve?.Paper },
+  } : donor;
+  const offer = materialHandoffOffers(recipient, [runner], materialDeficits(requirements, recipient.inventory), canApproach ? 18 : 2)
+    .find(item => (!activeApproach || item.resource === activeApproach.resource)
+      && !project.handoffFailures?.some(failure => failure.from === item.from && failure.to === item.to
+        && failure.resource === item.resource && failure.retryAt > now));
+  if (!offer) return null;
+  if (distance <= 2) return { offer, assignedDelivery: Boolean(forBuilder) };
+  return { offer, assignedDelivery: true, approach: { action: 'move_to', text: 'sgc_handoff_approach', target: recipient.slot,
+    x: position.x + dx / horizontal, y: 0, z: position.z + dz / horizontal } };
+}
+
+export function activeHandoffApproach(project, now) {
+  const pending = project?.handoffApproach;
+  return pending?.expiresAt > now ? pending : null;
+}
+
+export function reserveHandoffApproach(project, request, now) {
+  if (!project || project.pendingHandoff || project.pendingPlacement || activeHandoffApproach(project, now)
+    || !request.id || typeof request.resource !== 'string' || request.from === request.to
+    || !project.members.includes(request.from) || !project.members.includes(request.to)) return project;
+  return { ...project, handoffApproach: { ...request, expiresAt: now + 35000 } };
+}
+
+export function settleHandoffApproach(project, command) {
+  if (!project?.handoffApproach || project.handoffApproach.id !== command?.id
+    || command.action !== 'move_to' || command.status !== 'failed') return project;
+  return { ...project, handoffApproach: null };
 }
 
 export function verifyMaterialHandoff(offer, commandId, before, after) {
@@ -277,9 +325,11 @@ export function reserveMaterialHandoff(project, request) {
     || !project.members.includes(offer.from) || !project.members.includes(offer.to)
     || !Number.isFinite(offer.quantity) || offer.quantity <= 0
     || before?.sender?.slot !== offer.from || before?.recipient?.slot !== offer.to) return project;
+  const approach = activeHandoffApproach(project, request.at);
+  if (approach && (approach.from !== offer.from || approach.to !== offer.to || approach.resource !== offer.resource)) return project;
   const actors = [before.sender, before.recipient];
   if (!actors.every(actor => actor.live && Number.isFinite(actor.seq) && Array.isArray(actor.inventory))) return project;
-  return { ...project, pendingHandoff: request };
+  return { ...project, handoffApproach: null, pendingHandoff: request };
 }
 
 const handoffObservationMs = 25000;

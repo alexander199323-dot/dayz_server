@@ -11,9 +11,10 @@ import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './
 import { readSurvivorSnapshot } from './sgc_snapshots.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
-import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits, materialHandoffOffers, materialHandoffOpen, reconcileMaterialHandoff,
+import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress,
+  materialHandoffOpen, planClanHandoff, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
-  reserveMaterialHandoff, settleConstructionStep } from './sgc_settlements.mjs';
+  reserveHandoffApproach, reserveMaterialHandoff, settleConstructionStep, settleHandoffApproach } from './sgc_settlements.mjs';
 import { link, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -65,6 +66,7 @@ function distance(a, b) {
 const roles = JSON.parse(await readFile(new URL('../arena/sgc-world-roles.json', import.meta.url), 'utf8'));
 const profiles = roles.profiles;
 const resourceCapabilities = roles.resourceCapabilities ?? [];
+const clanDeliveryEnabled = resourceCapabilities.includes('nativeClanDelivery');
 const individualProfiles = JSON.parse(await readFile(new URL('../arena/sgc-survivor-personalities.json', import.meta.url), 'utf8'));
 let spawnCursor = randomInt(spawnPoints.length);
 function nextSpawnPoint() {
@@ -148,6 +150,7 @@ const packagedFood = new Set(['TacticalBaconCan', 'PeachesCan', 'BakedBeansCan',
 const portableDrink = new Set(['SodaCan_Cola', 'SodaCan_Pipsi', 'SodaCan_Spite', 'SodaCan_Kvass']);
 const buildingSupplies = new Set(['Hacksaw', 'HandSaw', 'Hatchet', 'WoodAxe', 'Nail', 'WoodenPlank', 'Rope']);
 const transferableMaterials = new Set(['Paper', 'Nail', 'WoodenPlank', 'WoodenLog', 'MetalPlate', 'MetalWire']);
+const settlementTools = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer' };
 const settlementCosts = { blueprint: [{ ClassName: 'Paper', Amount: 1 }],
   headquarters: headquartersCost, frames: foundationCost, floors: floorCost };
 const memoriesByTeam = new Map();
@@ -224,35 +227,57 @@ function handoffObservation(slot, entry, resource) {
   return { slot, seq, uptime, command, live: true, inventory: inventory.filter(item => item.classname === resource) };
 }
 
-async function offerHandoff(agent, entry, ledger) {
+async function offerHandoff(agent, entry, ledger, allowApproach = false) {
   if (!resourceCapabilities.includes('nativeMaterialHandoff') || !ledger || ledger.pendingHandoff
     || !entry.snapshot.inventory.some(item => transferableMaterials.has(item.classname) && item.health > 0)) return null;
+  const now = Date.now();
+  const approach = clanDeliveryEnabled && activeHandoffApproach(ledger, now);
+  if (approach && approach.from !== agent.slot) return null;
+  const assignment = ledger.builderAssignment;
+  const designated = clanWork.get(agent.team)?.slot;
   const candidate = (member, state) => {
     if (!freshAlive(state)) return null;
     const { npc, command, inventory } = state.snapshot;
     if (npc.unconscious || npc.in_vehicle || npc.bleeding || npc.fighting || npc.health <= 50
       || npc.energy < 1800 || npc.water < 1800 || command.status === 'running'
       || ![npc.pos_x, npc.pos_y, npc.pos_z].every(Number.isFinite)) return null;
-    return { slot: member.slot, team: member.team, live: true, inventory, goalPlan: member.goalPlan,
+    if (clanDeliveryEnabled && (member.returning || member.raidRetreat)) return null;
+    return { slot: member.slot, team: member.team, live: true, inventory, goalPlan: member.goalPlan, command,
       profile: member.personality.identity, position: { x: npc.pos_x, y: npc.pos_y, z: npc.pos_z } };
   };
   const donor = candidate(agent, entry);
   if (!donor) return null;
   donor.materialReserve = Object.fromEntries((settlementCosts[agent.goalPlan?.stage] ?? [])
     .map(({ ClassName, Amount }) => [ClassName, Amount]));
-  for (const member of roster.filter(member => member.team === agent.team && member.slot !== agent.slot)) {
+  const teammates = roster.filter(member => member.team === agent.team && member.slot !== agent.slot);
+  if (clanDeliveryEnabled) {
+    const preferred = assignment?.expiresAt > now ? assignment.slot : designated;
+    teammates.sort((a, b) => Number(b.slot === preferred) - Number(a.slot === preferred));
+  }
+  for (const member of teammates) {
+    if (approach && approach.to !== member.slot) continue;
     if (member.goalPlan?.status !== 'active' || member.goalPlan.projectId !== ledger.projectId) continue;
     const state = await readSlot(member.slot);
     const recipient = candidate(member, state);
-    if (!recipient || Math.hypot(recipient.position.x - donor.position.x, recipient.position.y - donor.position.y,
-      recipient.position.z - donor.position.z) > 2) continue;
-    const missing = materialDeficits(settlementCosts[member.goalPlan.stage] ?? [], recipient.inventory);
-    const offer = materialHandoffOffers(recipient, [donor], missing).find(candidate =>
-      !ledger.handoffFailures?.some(failure => failure.from === candidate.from && failure.to === candidate.to
-        && failure.resource === candidate.resource && failure.retryAt > Date.now()));
-    if (offer) return { offer, before: {
-      sender: handoffObservation(agent.slot, entry, offer.resource),
-      recipient: handoffObservation(member.slot, state, offer.resource),
+    if (!recipient) continue;
+    const stage = member.goalPlan.stage;
+    const builder = assignment?.expiresAt > now && assignment.stage === stage ? assignment.slot : member.slot;
+    const observed = allowApproach && clanDeliveryEnabled && !ledger.pendingPlacement
+      && (agent.nextHandoffApproachAt ?? 0) <= now && (entry.snapshot.nearby_age_ms ?? 0) <= 1500
+      && entry.snapshot.nearby.some(entity =>
+        entity.kind === 'ai' && entity.name === member.name && entity.distance <= 18
+        && Math.hypot(entity.x - recipient.position.x, entity.y - recipient.position.y, entity.z - recipient.position.z) <= 2);
+    const proposal = planClanHandoff(ledger, { donor, recipient, requirements: settlementCosts[stage] ?? [],
+      tool: settlementTools[stage], builder, observed, enabled: clanDeliveryEnabled, now });
+    if (!proposal) continue;
+    if (proposal.approach) {
+      if (!waypointAvailable(agent.waypointAvoidance, donor.position, proposal.approach, now)) continue;
+      return { ...proposal, recipientCommand: recipient.command.id };
+    }
+    const { resource } = proposal.offer;
+    return { ...proposal, before: {
+      sender: handoffObservation(agent.slot, entry, resource),
+      recipient: handoffObservation(member.slot, state, resource),
     } };
   }
   return null;
@@ -334,6 +359,14 @@ async function act(agent) {
     shared = { ...shared, builderAssignment: null };
     await savePlannerJson(constructionPath(agent.team), shared);
     constructionLedgers.set(agent.team, shared);
+  }
+  if (clanDeliveryEnabled && shared?.handoffApproach?.from === agent.slot) {
+    const settled = settleHandoffApproach(shared, entry?.snapshot.command);
+    if (settled !== shared) {
+      shared = settled;
+      await savePlannerJson(constructionPath(agent.team), shared);
+      constructionLedgers.set(agent.team, shared);
+    }
   }
   let delivery = shared?.pendingHandoff;
   if (delivery?.offer.from === agent.slot) {
@@ -429,7 +462,7 @@ async function act(agent) {
         agent.survivalRetries.set(agent.pending.survivalKey, Date.now() + 45000);
         if (agent.survivalRetries.size > 24) agent.survivalRetries.delete(agent.survivalRetries.keys().next().value);
       }
-      if (['patrol', 'search_building', 'seek_base_material'].includes(receipt.goal) && command.action === 'move_to') {
+      if (['patrol', 'search_building', 'seek_base_material', 'approach_clan_handoff'].includes(receipt.goal) && command.action === 'move_to') {
         agent.waypointAvoidance = rememberWaypointFailure(agent.waypointAvoidance,
           { x: npc.pos_x, z: npc.pos_z }, agent.pending.site, receipt.detail, agent.personality.identity, Date.now());
       }
@@ -745,14 +778,17 @@ async function act(agent) {
   const buildGoals = ['draw_blueprint', 'gather_blueprint_paper', 'place_clan_hq', 'approach_clan_site',
     'place_clan_foundation', 'approach_foundation', 'finish_clan_floor', 'approach_floor',
     'gather_clan_hq_material', 'gather_foundation_material', 'gather_floor_material',
-    'deliver_clan_material', 'unpack_resource_box', 'gather_resource_box',
+    'deliver_clan_material', 'approach_clan_handoff', 'unpack_resource_box', 'gather_resource_box',
     'produce_build_material', 'gather_recipe_input', 'approach_timber_source', 'seek_base_material'];
   const urgent = survivalGoal(survival, actions);
   const interruption = survival?.need ?? urgent;
   if (!interruption && materialHandoffOpen(delivery, Date.now())
     && (delivery.offer.from === agent.slot || delivery.offer.to === agent.slot)) return;
-  const proposal = !interruption && await offerHandoff(agent, entry, ledger);
-  if (proposal) actions.set('deliver_clan_material', {
+  const rendezvous = clanDeliveryEnabled && activeHandoffApproach(ledger, Date.now());
+  if (!interruption && rendezvous?.to === agent.slot && rendezvous.recipientCommand === command.id) return;
+  const proposal = !interruption && await offerHandoff(agent, entry, ledger, true);
+  if (proposal?.approach) actions.set('approach_clan_handoff', proposal.approach);
+  else if (proposal) actions.set('deliver_clan_material', {
     action: 'sgc_transfer_clan_material', text: proposal.offer.resource, target: proposal.offer.to,
   });
   const oldGoalState = JSON.stringify(agent.goalPlan ?? null);
@@ -789,6 +825,10 @@ async function act(agent) {
   if (!interruption && goal !== 'collect_recipe_output' && (canBuild || committedBuilder || agent.campBuilder
     || (agent.personality.identity.ratings.build * 14 + agent.personality.identity.traits.loyalty / 3 >= 65))) {
     goal = buildGoals.find(candidate => actions.has(candidate)) ?? goal;
+  }
+  if (!interruption && !canBuild && goal !== 'collect_recipe_output' && proposal?.assignedDelivery) {
+    const deliveryGoal = proposal.approach ? 'approach_clan_handoff' : 'deliver_clan_material';
+    if (actions.has(deliveryGoal)) goal = deliveryGoal;
   }
   let source = 'rules';
   let reasoning;
@@ -904,6 +944,7 @@ async function act(agent) {
   }
   const kind = constructionSteps[goal];
   const isDelivery = goal === 'deliver_clan_material';
+  const isDeliveryApproach = goal === 'approach_clan_handoff';
   const dispatchLedger = constructionLedgers.get(agent.team);
   if (kind) {
     const expectedMaterials = kind !== 'floor' && resourceCapabilities.includes('nativeConstructionCostEvidence')
@@ -915,12 +956,16 @@ async function act(agent) {
     await savePlannerJson(constructionPath(agent.team), next);
     constructionLedgers.set(agent.team, next);
   }
-  if (isDelivery) {
-    const verifiedOffer = await offerHandoff(agent, current, ledger);
+  if (isDelivery || isDeliveryApproach) {
+    const verifiedOffer = await offerHandoff(agent, current, dispatchLedger, isDeliveryApproach);
     if (!verifiedOffer || verifiedOffer.offer.to !== proposal.offer.to || verifiedOffer.offer.resource !== proposal.offer.resource
-      || verifiedOffer.offer.quantity !== proposal.offer.quantity) return;
-    const next = reserveMaterialHandoff(ledger, { ...verifiedOffer, id: pickupId, at: Date.now() });
-    if (!next || next === ledger) return;
+      || verifiedOffer.offer.quantity !== proposal.offer.quantity || Boolean(verifiedOffer.approach) !== isDeliveryApproach) return;
+    const now = Date.now();
+    const next = isDeliveryApproach ? reserveHandoffApproach(dispatchLedger, {
+      ...verifiedOffer.offer, id: pickupId, recipientCommand: verifiedOffer.recipientCommand, site: verifiedOffer.approach,
+    }, now) : reserveMaterialHandoff(dispatchLedger, { ...verifiedOffer, id: pickupId, at: now });
+    if (!next || next === dispatchLedger) return;
+    if (isDeliveryApproach) Object.assign(action, verifiedOffer.approach);
     await savePlannerJson(constructionPath(agent.team), next);
     constructionLedgers.set(agent.team, next);
   }
@@ -928,13 +973,14 @@ async function act(agent) {
   try {
     id = await issue(agent.slot, action, pickupId);
   } catch (error) {
-    if ((kind || isDelivery) && error.code === 'EEXIST') {
+    if ((kind || isDelivery || isDeliveryApproach) && error.code === 'EEXIST') {
       await savePlannerJson(constructionPath(agent.team), dispatchLedger);
       constructionLedgers.set(agent.team, dispatchLedger);
     }
     throw error;
   }
   agent.pending = pending;
+  if (isDeliveryApproach) agent.nextHandoffApproachAt = Date.now() + 120000;
   if (committedBuilder && buildGoals.includes(goal)) {
     agent.nextProjectWorkAt = Date.now() + projectWorkInterval(agent.personality.identity);
   }
@@ -963,6 +1009,7 @@ async function act(agent) {
     goalPlan: agent.goalPlan ?? null,
     rationale: interruption ? 'Immediate survival took priority.'
       : isDelivery ? 'A nearby clan member needs a material the survivor can spare.'
+      : isDeliveryApproach ? 'The survivor is carrying a needed material to the clan builder.'
       : buildGoals.includes(goal) ? (buildNeed.length ? 'The next construction step requires ' + buildNeed.join(', ') + '.' : 'The next eligible step advances the settlement.')
         : source === 'qwen' ? 'Qwen selected an eligible action from the server planner.'
           : 'The planner selected an available action from the current observation.',
@@ -1075,7 +1122,8 @@ async function bringOnline() {
       const project = { version: 1, projectId: team + ':settlement',
         members: roster.filter(agent => agent.team === team).map(agent => agent.slot), completed: ledger?.completed ?? [],
         pendingPlacement: ledger?.pendingPlacement ?? null, siteAttempt: ledger?.siteAttempt ?? 0,
-        pendingHandoff: ledger?.pendingHandoff ?? null, handoffs: ledger?.handoffs ?? [],
+        pendingHandoff: ledger?.pendingHandoff ?? null, handoffApproach: ledger?.handoffApproach ?? null,
+        handoffs: ledger?.handoffs ?? [],
         handoffFailures: ledger?.handoffFailures ?? [],
         builderAssignment: ledger?.builderAssignment ?? null };
       if (!ledger) await savePlannerJson(constructionPath(team), project);
@@ -1112,6 +1160,11 @@ async function bringOnline() {
       const delivery = constructionLedgers.get(agent.team)?.pendingHandoff;
       if (delivery?.offer.from === agent.slot && delivery.id === live?.snapshot.command.id) {
         agent.pending = { id: delivery.id, goal: 'deliver_clan_material' };
+      }
+      const approach = constructionLedgers.get(agent.team)?.handoffApproach;
+      if (clanDeliveryEnabled && approach?.from === agent.slot && approach.id === live?.snapshot.command.id) {
+        agent.pending = { id: approach.id, goal: 'approach_clan_handoff', site: approach.site };
+        agent.nextHandoffApproachAt = approach.expiresAt + 85000;
       }
       if (freshAlive(live)) {
         if (live.snapshot.npc.sgc_team === agent.team && live.snapshot.npc.sgc_faction === agent.faction) return agent;

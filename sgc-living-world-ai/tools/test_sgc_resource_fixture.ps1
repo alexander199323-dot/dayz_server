@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)]
     [string]$Profile,
-    [ValidateSet('handoff', 'saw', 'rags', 'pile', 'harvest', 'settlement-hq', 'survival')]
+    [ValidateSet('handoff', 'clan-delivery', 'saw', 'rags', 'pile', 'harvest', 'settlement-hq', 'survival')]
     [string[]]$Case = @('handoff', 'saw', 'rags', 'pile'),
     [double]$SpawnX = [double]::NaN,
     [double]$SpawnZ = [double]::NaN,
@@ -59,6 +59,9 @@ if (($Case -contains 'survival') -and (!$survivalControl -or
     !(Test-Path -LiteralPath (Join-Path $bridge.FullName 'sgc-survival-fixture.txt') -PathType Leaf))) {
     throw 'The survival case requires the isolated survival mission and profile flag.'
 }
+if (($Case -contains 'clan-delivery') -and (!$control -or $Case.Count -ne 1)) {
+    throw 'Run clan-delivery separately on a diagnostic control profile so its actors can start apart.'
+}
 $heartbeat = Get-Item -LiteralPath (Join-Path $bridge.FullName 'state_viktor.json')
 if ((New-TimeSpan -Start $heartbeat.LastWriteTime).TotalSeconds -gt 8) {
     throw 'The isolated bridge has no recent heartbeat.'
@@ -93,6 +96,14 @@ function Measure-HeldQuantity([object]$State, [string]$ClassName) {
     return [double]($State.inventory | Where-Object classname -eq $ClassName | Measure-Object quantity -Sum).Sum
 }
 
+function Measure-ActorDistance($First, $Second) {
+    if (!$First.npc.alive -or !$Second.npc.alive) { throw 'Both fixture actors must be alive.' }
+    $dx = $First.npc.pos_x - $Second.npc.pos_x
+    $dy = $First.npc.pos_y - $Second.npc.pos_y
+    $dz = $First.npc.pos_z - $Second.npc.pos_z
+    return [math]::Sqrt($dx * $dx + $dy * $dy + $dz * $dz)
+}
+
 function Invoke-RequiredAction([string]$Slot, [string]$Action, [hashtable]$Fields = @{}, [int]$Timeout = 32) {
     $result = Invoke-FixtureAction $Slot $Action $Fields $Timeout
     if ($result.command.status -ne 'done') { throw $result.command.detail }
@@ -112,13 +123,14 @@ $x = if ($control) { 6199.78 } else { 3880.17 }
 $z = if ($control) { 2241.81 } else { 6791.46 }
 if ([double]::IsNaN($SpawnX) -ne [double]::IsNaN($SpawnZ)) { throw 'Specify both fixture spawn coordinates.' }
 if (![double]::IsNaN($SpawnX)) { $x = $SpawnX; $z = $SpawnZ }
+$spacing = if ($Case -contains 'clan-delivery') { 10 } else { 1.4 }
 foreach ($index in 0..1) {
     $slot = @($donor, $recipient)[$index]
     if ((Read-FixtureState $slot).npc.spawned) {
         throw 'Use fresh fixture slots in a new isolated profile.'
     }
     $spawn = Invoke-RequiredAction $slot 'spawn' @{
-        x = $x + 1.4 * $index; z = $z; text = "Resource fixture $index"
+        x = $x + $spacing * $index; z = $z; text = "Resource fixture $index"
         faction = 'raiders'; target = 'sgc-squad-1'; count = 1
     }
     if ($index -eq 0) {
@@ -130,12 +142,30 @@ foreach ($index in 0..1) {
 $failed = 0
 foreach ($scenario in $Case) {
     try {
+        $extra = @{}
         switch ($scenario) {
-            'handoff' {
+            { $_ -in 'handoff', 'clan-delivery' } {
                 $before = Invoke-RequiredAction $donor 'give_item' @{ text = 'Nail' }
                 $expected = Measure-HeldQuantity $before 'Nail'
                 if ($expected -le 0) { throw 'The fixture donor has no nail stack in inventory.' }
                 $receivingBefore = Read-FixtureState $recipient
+                if ($scenario -eq 'clan-delivery') {
+                    $startingDistance = Measure-ActorDistance $before $receivingBefore
+                    if ($startingDistance -le 2 -or $startingDistance -gt 18) {
+                        throw 'The fixture actors must start between handoff and approach range.'
+                    }
+                    $refusal = Invoke-FixtureAction $donor 'sgc_transfer_clan_material' @{ text = 'Nail'; target = $recipient }
+                    if ($refusal.command.status -ne 'failed' -or (Measure-HeldQuantity $refusal 'Nail') -ne $expected) {
+                        throw 'The out-of-range handoff changed the donor inventory.'
+                    }
+                    $arrival = Invoke-RequiredAction $donor 'move_to' @{ text = 'sgc_handoff_approach'; target = $recipient } 52
+                    $finalDistance = Measure-ActorDistance $arrival (Read-FixtureState $recipient)
+                    if ($finalDistance -gt 2 -or (Measure-HeldQuantity $arrival 'Nail') -ne $expected) {
+                        throw 'The approach did not bring the original stack into native handoff range.'
+                    }
+                    $extra = @{ ApproachReceipt = $arrival.command.id; OutOfRangeReceipt = $refusal.command.id
+                        RangeBefore = $startingDistance; RangeAfter = $finalDistance; Quantity = $expected }
+                }
                 $after = Invoke-RequiredAction $donor 'sgc_transfer_clan_material' @{ text = 'Nail'; target = $recipient }
                 Start-Sleep -Seconds 2
                 $receivingAfter = Read-FixtureState $recipient
@@ -354,7 +384,7 @@ foreach ($scenario in $Case) {
                 }
             }
         }
-        @{ Case = $scenario; Status = 'confirmed'; Receipt = $after.command.id; Detail = $after.command.detail } |
+        ($extra + @{ Case = $scenario; Status = 'confirmed'; Receipt = $after.command.id; Detail = $after.command.detail }) |
             ConvertTo-Json -Compress
     } catch {
         $failed++

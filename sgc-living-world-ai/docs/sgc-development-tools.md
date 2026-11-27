@@ -62,6 +62,12 @@ The official Utes sample ran the distance-policy fixture with peaks of 1,583 MiB
 
 The runner checks for a DayZ client and for `RustClient` at preflight, immediately before launch and while waiting for fixture results. Supply `-AdditionalGameProcess` with the process names of other games that share the host. The memory and zero-player checks also run throughout the fixture.
 
+## Clan material delivery fixture
+
+Load a staged package in a fresh Chernarus diagnostic control profile. Run `tools/test_sgc_resource_fixture.ps1 -Profile <isolated-profile> -Case clan-delivery`. Use a flat site so two same-clan fixture actors can start about ten metres apart. The test checks that a transfer at that range leaves the donor's stack intact, then requires a native approach into two-metre range, a matching transfer receipt and equal inventory changes on both actors.
+
+The planner's `nativeClanDelivery` resource capability is opt-in. Enable it only in a matched isolated integration trial until the native case and the planner-driven handoff pass. An approach reservation guides movement and leaves construction progress dependent on the existing transfer and build receipts.
+
 Before seeding the restore test's known vitals, the lifecycle mission records two native metabolism observations at least 20 seconds apart. The result includes energy, water, player selection, modifier status, and whether the actor appears in the engine world player list and Expansion's scheduler array. A passing observation phase confirms that the fixture read the values. Inspect both observations for actual decay and compare against Deer Isle before changing any production modifier.
 
 ## Inference memory guard

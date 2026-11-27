@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialHandoffOffers, materialHandoffOpen, nextSettlementMaterials, reconcileMaterialHandoff,
+import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialHandoffOffers, materialHandoffOpen,
+  nextSettlementMaterials, planClanHandoff, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
-  reserveMaterialHandoff, settlementOverview, settleConstructionStep, verifyMaterialHandoff } from './sgc_settlements.mjs';
+  reserveHandoffApproach, reserveMaterialHandoff, settlementOverview, settleConstructionStep, settleHandoffApproach,
+  verifyMaterialHandoff } from './sgc_settlements.mjs';
 
 test('project view distinguishes missing material reports from registered construction', () => {
   const team = 'sgc-squad-1';
@@ -112,6 +114,56 @@ test('a durable handoff verifies both inventories after reload and holds uncerta
     { from: 'one', to: 'two', resource: 'Paper',
       id: 'transfer', at: 300, retryAt: 120300, detail: 'No cargo space' },
   ]);
+});
+
+test('an observed clan builder can receive a runner’s stock through one reserved local approach', () => {
+  const team = 'sgc-squad-1';
+  const projectId = team + ':settlement';
+  const tool = 'BSBB_Blueprint';
+  const project = { projectId, members: ['runner', 'builder', 'other'], completed: [] };
+  const donor = { slot: 'runner', team, live: true, position: { x: 115, y: 5, z: 100 },
+    inventory: [{ classname: 'Nail', quantity: 20, health: 100 }], materialReserve: { Nail: 20 },
+    profile: { traits: { loyalty: 85, greed: 20, independence: 20 } },
+    goalPlan: { projectId, status: 'active', missing: ['Nail', 'Paper'] },
+  };
+  const recipient = { slot: 'builder', team, live: true, position: { x: 100, y: 5, z: 100 },
+    inventory: [{ classname: tool, health: 100 }] };
+  const inputs = { donor, recipient, requirements: [{ ClassName: 'Nail', Amount: 20 }], tool, builder: 'builder',
+    observed: true, enabled: true, now: 100 };
+  const proposal = planClanHandoff(project, inputs);
+  assert.deepEqual(proposal.approach, {
+    action: 'move_to', text: 'sgc_handoff_approach', target: 'builder', x: 101, y: 0, z: 100,
+  });
+  assert.deepEqual(proposal.offer, { from: 'runner', to: 'builder', resource: 'Nail', quantity: 20 });
+  assert.equal(planClanHandoff(project, { ...inputs, enabled: false }), null);
+  assert.equal(planClanHandoff(project, { ...inputs, observed: false }), null);
+  assert.equal(planClanHandoff(project, { ...inputs, recipient: { ...recipient, position: { ...recipient.position, y: 8 } } }), null);
+  assert.equal(planClanHandoff(project, { ...inputs,
+    donor: { ...donor, inventory: [...donor.inventory, recipient.inventory[0]] } }), null);
+
+  const persisted = JSON.parse(JSON.stringify(reserveHandoffApproach(project,
+    { ...proposal.offer, id: 'walk', recipientCommand: 'wait' }, inputs.now)));
+  assert.equal(activeHandoffApproach(persisted, 101).id, 'walk');
+  assert.equal(reserveHandoffApproach(persisted, { from: 'other', to: 'builder', resource: 'Nail', id: 'another' }, 110), persisted);
+  assert.equal(planClanHandoff(persisted, { ...inputs, now: 110 }), null);
+  assert.equal(activeHandoffApproach(persisted, 35100), null);
+  assert.equal(settleHandoffApproach(persisted, { id: 'other', action: 'move_to', status: 'failed' }), persisted);
+  assert.equal(settleHandoffApproach(persisted, { id: 'walk', action: 'move_to', status: 'failed' }).handoffApproach, null);
+  const afterWalking = planClanHandoff(persisted, { ...inputs, now: 111, donor: { ...donor, position: { x: 101, y: 5, z: 100 } } });
+  assert.deepEqual(afterWalking, { offer: proposal.offer, assignedDelivery: true });
+  const observing = reserveMaterialHandoff(persisted, { id: 'transfer', offer: afterWalking.offer, at: 111,
+    before: { sender: { ...donor, seq: 1 }, recipient: { ...recipient, seq: 1 } },
+  });
+  assert.equal(observing.handoffApproach, null);
+  assert.equal(observing.pendingHandoff.id, 'transfer');
+  assert.equal(observing.handoffs, undefined);
+  const transferred = reconcileMaterialHandoff(observing, {
+    sender: { ...donor, seq: 2, uptime: 40, inventory: [],
+      command: { id: 'transfer', action: 'sgc_transfer_clan_material', status: 'done' } },
+    recipient: { ...recipient, seq: 3, uptime: 41, inventory: [...recipient.inventory, ...donor.inventory] },
+  }, 115);
+  assert.equal(transferred.pendingHandoff, null);
+  assert.equal(transferred.handoffs[0].quantity, 20);
 });
 
 test('clan offers honor willingness and reassign an injured worker without overriding an eligible incumbent', () => {

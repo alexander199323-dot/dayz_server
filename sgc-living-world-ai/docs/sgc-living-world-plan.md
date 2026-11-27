@@ -8,6 +8,8 @@ The first distance policy passed the 30-actor isolated test and reduced Deer Isl
 
 The next resource check uses a real builder with a carried log and a missing saw. The staged planner can start an industrial supply expedition in that situation, even with zero nominal logs and planks. It uses recorded navigation failures to skip unsafe expedition approaches. Verify an alternative route, saw pickup, native processing and resulting inventory in an isolated run before changing the live planner. The autonomous headquarters chain remains open.
 
+The staged delivery logic can ask a willing runner to approach an observed clan teammate equipped for the current construction stage. It prefers an assigned builder and reserves one meeting for up to 35 seconds. The native approach checks current clan, range and ground clearance. Verify movement, inventory conservation and a complete planner-driven delivery in the isolated game before enabling the delivery capability.
+
 The isolated lifecycle runner also samples the hunger and thirst modifiers before setting its known restore-test vitals. Measure whether the installed native player scheduler includes the fixture actor, then compare with a connected Deer Isle run. Natural decay, native consumption and goal recovery each require their own evidence.
 
 ## Source baseline and audit
