@@ -38,10 +38,22 @@ function frameTime(values) {
   };
 }
 
-export async function reportClientFrames(path, clientPid) {
+function frameTimestamp(time, localOffset) {
+  const parts = time?.match(/^(\d{4})-(\d{1,2})-(\d{1,2}) (\d{1,2}):(\d{2}):(\d{2})\.(\d{1,9})$/);
+  if (parts) {
+    const [, year, month, day, hour, minute, second, fraction] = parts;
+    const pad = number => number.padStart(2, '0');
+    time = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${minute}:${second}.${fraction}${localOffset}`;
+  }
+  const subMillisecond = Number('0.' + (time?.match(/\.\d{3}(\d+)/)?.[1] ?? '0'));
+  return Date.parse(time) + subMillisecond;
+}
+
+export async function reportClientFrames(path, clientPid, { includeTimeline = false, localOffset = '' } = {}) {
+  if (localOffset && !/^(Z|[+-]\d{2}:\d{2})$/.test(localOffset)) throw new Error('Expected a client UTC offset like +01:00.');
   const groups = new Map();
   let header;
-  const metrics = { displayed: 'DisplayedTime', cpu: 'MsCPUBusy', gpu: 'MsGPUBusy' };
+  let metrics;
   for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
     if (!line.trim()) continue;
     const fields = csvFields(line.replace(/^\uFEFF/, ''));
@@ -50,6 +62,11 @@ export async function reportClientFrames(path, clientPid) {
       for (const name of ['Application', 'ProcessID', 'SwapChainAddress', 'CPUStartDateTime', 'DisplayedTime']) {
         if (!header.has(name)) throw new Error('Expected PresentMon v2 CSV with --date_time and display timing.');
       }
+      metrics = {
+        displayed: header.get('DisplayedTime'),
+        cpu: header.get('CPUBusy') ?? header.get('MsCPUBusy'),
+        gpu: header.get('GPUBusy') ?? header.get('MsGPUBusy'),
+      };
       continue;
     }
     const app = fields[header.get('Application')];
@@ -57,17 +74,25 @@ export async function reportClientFrames(path, clientPid) {
     if (app?.toLowerCase() !== 'dayz_x64.exe' || (clientPid && pid !== clientPid)) continue;
     const swapChain = fields[header.get('SwapChainAddress')];
     const time = fields[header.get('CPUStartDateTime')];
-    const timestamp = Date.parse(time) + Number('0.' + (time?.match(/\.\d{3}(\d+)/)?.[1] ?? '0'));
+    const timestamp = frameTimestamp(time, localOffset);
     const key = pid + ':' + swapChain;
     const group = groups.get(key) ?? { pid, swapChain, firstFrame: time, count: 0, gaps: [], displayed: [], cpu: [], gpu: [] };
     group.count++;
     group.lastFrame = time;
-    if (Number.isFinite(timestamp)) {
-      if (timestamp > group.previous) group.gaps.push(Number((timestamp - group.previous).toFixed(3)));
+    if (Number.isFinite(timestamp) && (group.previous === undefined || timestamp > group.previous)) {
+      group.firstEpochMs ??= timestamp;
+      if (group.previous !== undefined) {
+        const gap = Number((timestamp - group.previous).toFixed(3));
+        group.gaps.push(gap);
+        if (includeTimeline && gap >= 50) {
+          group.slowGaps ??= [];
+          group.slowGaps.push({ at: timestamp, ms: gap });
+        }
+      }
       group.previous = timestamp;
     }
     for (const [name, column] of Object.entries(metrics)) {
-      const field = fields[header.get(column)];
+      const field = fields[column];
       if (!field?.trim()) continue;
       const value = Number(field);
       if (Number.isFinite(value) && value >= 0) group[name].push(value);
@@ -80,6 +105,7 @@ export async function reportClientFrames(path, clientPid) {
     csv: path, clientPid: game.pid, swapChain: game.swapChain, firstFrame: game.firstFrame, lastFrame: game.lastFrame,
     presents: game.count, frameStartGapMs: frameTime(game.gaps), displayedMs: frameTime(game.displayed),
     cpuBusyMs: frameTime(game.cpu), gpuBusyMs: frameTime(game.gpu),
+    ...(includeTimeline && { timeline: { from: game.firstEpochMs, until: game.previous, slowGaps: game.slowGaps ?? [] } }),
   };
 }
 

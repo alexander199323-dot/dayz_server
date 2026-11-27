@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
+import { reportClientFrames } from './sgc_client_frame_report.mjs';
 import { readFrameWindows, summarizeFrameWindows } from './sgc_performance_report.mjs';
 
 const dayMs = 86400000;
@@ -73,7 +74,39 @@ function windowAt(windows, at) {
   if (window && at > window.from) return window;
 }
 
-export async function reportSoak(path, profilePath) {
+function pairClientWindows(client, timeline, windows) {
+  const pairs = windows
+    .filter(window => window.from >= timeline.from && window.until <= timeline.until)
+    .map(({ from, until, over50, over100, maxGapMs }) => ({ from, until,
+      server: { over50, over100, maxGapMs }, client: { over50: 0, over100: 0 } }));
+
+  for (const gap of timeline.slowGaps) {
+    const window = windowAt(pairs, gap.at);
+    if (!window) continue;
+    window.client.over50++;
+    if (gap.ms >= 100) window.client.over100++;
+  }
+
+  const countWindows = threshold => {
+    const counts = { both: 0, serverOnly: 0, clientOnly: 0, neither: 0 };
+    for (const window of pairs) {
+      const server = window.server[threshold] > 0;
+      const clientStalled = window.client[threshold] > 0;
+      if (server && clientStalled) counts.both++;
+      else if (server) counts.serverOnly++;
+      else if (clientStalled) counts.clientOnly++;
+      else counts.neither++;
+    }
+    return counts;
+  };
+
+  return { ...client, completePairedWindows: pairs.length, windowsAtLeast50Ms: countWindows('over50'),
+    windowsAtLeast100Ms: countWindows('over100'),
+    windows: pairs.map(({ from, until, ...window }) =>
+      ({ from: new Date(from).toISOString(), until: new Date(until).toISOString(), ...window })) };
+}
+
+export async function reportSoak(path, profilePath, { clientCsv, clientPid, clientOffset } = {}) {
   const raw = await readFile(path, 'utf8');
   const rows = raw.trim().split(/\r?\n/).filter(Boolean).map(JSON.parse);
   const start = rows[0];
@@ -186,6 +219,12 @@ export async function reportSoak(path, profilePath) {
   const uptimeHours = (last - first) / 3600;
   const privateMiB = memoryChange(heartbeats, 'privateMiB');
   const sampledPlayers = samples.filter(row => Number.isInteger(row.players));
+  let clientComparison;
+  if (clientCsv) {
+    const localOffset = clientOffset ?? start.serverStart.match(/(Z|[+-]\d{2}:\d{2})$/)?.[1];
+    const { timeline, ...client } = await reportClientFrames(clientCsv, clientPid, { includeTimeline: true, localOffset });
+    clientComparison = pairClientWindows(client, timeline, windows);
+  }
   return {
     pid: start.pid, pboSha256: start.pboSha256, completed: end.type === 'end' && end.reason === 'duration',
     reason: end.type === 'end' ? end.reason : 'incomplete_capture', samples: samples.length, firstUptime: first, lastUptime: last,
@@ -211,11 +250,14 @@ export async function reportSoak(path, profilePath) {
     expansionStorage: { ...storage, totalMs: round(storage.totalMs), maxMs: round(storage.maxMs),
       hitchCountVsMaxGap: correlate(windows, row => row.storageHitches.count, row => row.maxGapMs) },
     timings, worstWindows, blocks,
+    ...(clientComparison && { clientComparison }),
   };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [, , path, profilePath] = process.argv;
-  if (!path || !profilePath) throw new Error('Usage: node tools/sgc_soak_report.mjs <soak.jsonl> <dayz-profiles-directory>');
-  console.log(JSON.stringify(await reportSoak(path, profilePath), null, 2));
+  const [, , path, profilePath, clientCsv, pid, clientOffset] = process.argv;
+  if (!path || !profilePath) {
+    throw new Error('Usage: node tools/sgc_soak_report.mjs <soak.jsonl> <dayz-profiles-directory> [client.csv] [client-pid] [client-UTC-offset]');
+  }
+  console.log(JSON.stringify(await reportSoak(path, profilePath, { clientCsv, clientPid: Number(pid), clientOffset }), null, 2));
 }

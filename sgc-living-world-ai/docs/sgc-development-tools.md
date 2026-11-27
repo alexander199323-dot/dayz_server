@@ -30,6 +30,8 @@ Use the reviewed PresentMon 2.6.0 x64 binary from Intel under `build/sgc-present
 
 A three-second trace successfully started and stopped with the headless server selected, which rendered no frames. The parser passed two synthetic swap-chain, timing and process-selection tests. The PowerShell wrapper reproduced a known 62 ms gap from a fixture. A synchronized gameplay capture remains pending.
 
+For a paired capture, record a server soak that starts before and ends after the client trace. Pass the two captures to `node tools/sgc_soak_report.mjs <soak.jsonl> ../profiles <frames.csv>`. The report counts complete common windows with a gap of at least 50 or 100 ms in the client, the server, or both. Co-occurrence in a timing window helps prioritize investigation. The trace also reports CPU and GPU busy time from the PresentMon v2 columns. The pinned PresentMon version writes local timestamps. The comparison uses the soak's UTC offset by default and accepts a client process ID and UTC offset as two additional arguments. [PresentMon v2.6.0 CSV writer](https://github.com/GameTechDev/PresentMon/blob/v2.6.0/PresentMon/CsvOutput.cpp)
+
 ## Extended server capture
 
 From the SGC checkout, run `tools/measure_sgc_soak.ps1 -Seconds 1800 -IntervalSeconds 20`. The recorder follows one production PID and writes to `build/sgc-soak/`. It samples private memory and working set, host commitment and paging, per-thread CPU time, disk counters, roster, local client presence and loopback game-query latency. It records a terminal event on completion or process change. Each capture includes the loaded package's on-disk SHA-256 and the relevant log names.

@@ -6,14 +6,14 @@ import test from 'node:test';
 import { reportClientFrames } from './sgc_client_frame_report.mjs';
 
 const header = 'Application,ProcessID,SwapChainAddress,CPUStartDateTime,DisplayedTime,MsCPUBusy,MsGPUBusy';
-async function capture(t, rows) {
+async function capture(t, rows, csvHeader = header) {
   const directory = await mkdtemp(join(tmpdir(), 'sgc-frames-'));
   const file = join(directory, 'frames.csv');
   t.after(async () => {
     await unlink(file);
     await rmdir(directory);
   });
-  await writeFile(file, ['\uFEFF' + header, ...rows].join('\r\n'));
+  await writeFile(file, ['\uFEFF' + csvHeader, ...rows].join('\r\n'));
   return file;
 }
 
@@ -44,4 +44,19 @@ test('requires dated frames for the requested DayZ process', async t => {
   ]);
   await assert.rejects(reportClientFrames(file, 41), /two dated DayZ client frames/);
   await assert.rejects(reportClientFrames(file, 81), /two dated DayZ client frames/);
+});
+
+test('reads current PresentMon busy columns and preserves ordered timestamps with a capture offset', async t => {
+  const file = await capture(t, [
+    'DayZ_x64.exe,41,0x1,2026-11-7 9:10:00.000000000,17,5,12',
+    'DayZ_x64.exe,41,0x1,2026-11-7 9:10:00.016000000,18,6,13',
+    'DayZ_x64.exe,41,0x1,2026-11-7 9:10:00.004000000,18,6,13',
+    'DayZ_x64.exe,41,0x1,2026-11-7 9:10:00.066250000,18,7,14',
+  ], 'Application,ProcessID,SwapChainAddress,CPUStartDateTime,DisplayedTime,CPUBusy,GPUBusy');
+  const report = await reportClientFrames(file, 41, { includeTimeline: true, localOffset: '+01:00' });
+  const start = Date.parse('2026-11-07T08:10:00.000Z');
+  assert.deepEqual(report.timeline, { from: start, until: start + 66.25, slowGaps: [{ at: start + 66.25, ms: 50.25 }] });
+  assert.equal(report.frameStartGapMs.count, 2);
+  assert.equal(report.cpuBusyMs.max, 7);
+  assert.equal(report.gpuBusyMs.max, 14);
 });

@@ -96,3 +96,48 @@ test('counts observed thread states and uses only adjacent CPU readings', () => 
     { id: 32, cpuMs: 0, samples: 2, states: { Running: 1, 'Wait:ExecutionDelay': 1 } },
   ]);
 });
+
+test('pairs complete server windows with real-format client times and excludes partial windows', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sgc-paired-frames-'));
+  const scriptLog = 'script_2026-11-27_14-00-00.log';
+  const rpt = 'DayZServer_x64_2026-11-27_14-00-00.RPT';
+  const capture = 'soak.jsonl';
+  const client = 'frames.csv';
+  t.after(async () => {
+    for (const path of [scriptLog, rpt, capture, client]) await unlink(join(dir, path));
+    await rmdir(dir);
+  });
+  const windows = [
+    ['14:00:15.000', 15, 53],
+    ['14:00:30.000', 30, 16],
+    ['14:00:45.000', 45, 125],
+    ['14:01:00.000', 60, 59],
+    ['14:01:15.000', 75, 63],
+  ].map(([clock, uptime, gap]) => `${clock} SCRIPT : [SgcPerf] mode=staggered uptime=${uptime}`
+    + ` seconds=15 frames=10 over50=${Number(gap >= 50)} over100=${Number(gap >= 100)} max_gap_ms=${gap}`
+    + ' max_timeslice_ms=33 max_bridge_calls=1 max_bridge_ms=5 nearby_reuse_ms=0'
+    + ` update=1,0,0 inventory=1,0,0 nearby=1,4,4 snapshot=1,0,0 bridge=1,5,5 nearby_query=1,3,3 gap_buckets=1:9,${gap}:1`);
+  await writeFile(join(dir, scriptLog), windows.join('\n'));
+  await writeFile(join(dir, rpt), '');
+  await writeFile(join(dir, capture), [
+    { type: 'start', pid: 1, serverStart: '2026-11-27T14:00:00+01:00', scriptLog, rpt },
+    { type: 'sample', uptime: 0, players: 1 },
+    { type: 'sample', uptime: 77, players: 1, localClient: true },
+    { type: 'end', reason: 'duration' },
+  ].map(row => JSON.stringify(row)).join('\n'));
+  const rows = ['Application,ProcessID,SwapChainAddress,CPUStartDateTime,DisplayedTime,CPUBusy,GPUBusy'];
+  const local = Date.parse('2026-11-27T14:00:00Z');
+  for (let ms = 10000; ms < 65000; ms += 16) {
+    if ((ms >= 21760 && ms < 21808) || (ms >= 35600 && ms < 35696)) continue;
+    const time = new Date(local + ms).toISOString().replace('T', ' ').replace('Z', '000000');
+    rows.push(`DayZ_x64.exe,41,0x1,${time},16,6,11`);
+  }
+  await writeFile(join(dir, client), rows.join('\n'));
+  const { clientComparison } = await reportSoak(join(dir, capture), dir, { clientCsv: join(dir, client), clientPid: 41 });
+  assert.equal(clientComparison.completePairedWindows, 3);
+  assert.equal(clientComparison.windows[0].until, '2026-11-27T13:00:30.000Z');
+  assert.deepEqual(clientComparison.windowsAtLeast50Ms, { both: 1, serverOnly: 1, clientOnly: 1, neither: 0 });
+  assert.deepEqual(clientComparison.windowsAtLeast100Ms, { both: 1, serverOnly: 0, clientOnly: 0, neither: 2 });
+  assert.equal(clientComparison.cpuBusyMs.p95, 6);
+  assert.equal(clientComparison.gpuBusyMs.p95, 11);
+});
