@@ -219,6 +219,28 @@ modded class eAIState_Dormant
 // Hostilitaets-Agenten (Fraktion != civilian) bleiben unberuehrt.
 modded class eAIBase
 {
+#ifndef DAYZ_1_29
+	override void OnCEIterate(float currentTime, float elapsedTime)
+	{
+		float started = -1;
+		if (SgcExpansionCeTiming.Enabled && IsuAgentRegistry.IsAgent(this))
+			started = GetGame().GetTickTime();
+		super.OnCEIterate(currentTime, elapsedTime);
+		if (started >= 0)
+			SgcExpansionCeTiming.Record(started);
+	}
+#else
+	override void OnCEUpdate()
+	{
+		float started = -1;
+		if (SgcExpansionCeTiming.Enabled && IsuAgentRegistry.IsAgent(this))
+			started = GetGame().GetTickTime();
+		super.OnCEUpdate();
+		if (started >= 0)
+			SgcExpansionCeTiming.Record(started);
+	}
+#endif
+
 	private string m_IsuGroundRecipeProduct;
 	private float m_IsuGroundRecipeUntil;
 	private bool m_IsuGroundOutputFromPile;

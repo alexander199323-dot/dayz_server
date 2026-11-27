@@ -51,6 +51,30 @@ function memoryChange(samples, key) {
   return { first, last, change: last - first, min: Math.min(...data.map(row => row[key])), max: Math.max(...data.map(row => row[key])) };
 }
 
+function reportHostCounters(samples) {
+  const processors = new Map();
+  for (const sample of samples) {
+    for (const { logicalId, busyPercent } of sample.hostCpu ?? []) {
+      const readings = processors.get(logicalId) ?? [];
+      readings.push(busyPercent);
+      processors.set(logicalId, readings);
+    }
+  }
+  const interfaces = samples.flatMap(sample => sample.hostNetwork ? [sample.hostNetwork] : []);
+  if (!processors.size && !interfaces.length) return null;
+
+  const totals = ['counterResets', 'packetsReceivedDiscarded', 'packetsOutboundDiscarded',
+    'packetsReceivedErrors', 'packetsOutboundErrors'];
+  return {
+    logicalProcessors: Array.from(processors, ([id, readings]) => ({ id, busyPercent: distribution(readings) })),
+    networkInterfaces: interfaces.length ? {
+      bytesPerSecond: distribution(interfaces.map(row => row.bytesPerSecond)),
+      interfaceCount: distribution(interfaces.map(row => row.interfaces)),
+      ...Object.fromEntries(totals.map(field => [field, interfaces.reduce((sum, row) => sum + (row[field] ?? 0), 0)])),
+    } : null,
+  };
+}
+
 function correlate(windows, xKey, yKey) {
   const points = windows.map(row => [xKey(row), yKey(row)]).filter(pair => pair.every(Number.isFinite));
   if (points.length < 3) return null;
@@ -219,6 +243,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   const uptimeHours = (last - first) / 3600;
   const privateMiB = memoryChange(heartbeats, 'privateMiB');
   const sampledPlayers = samples.filter(row => Number.isInteger(row.players));
+  const hostCounters = reportHostCounters(samples);
   let clientComparison;
   if (clientCsv) {
     const localOffset = clientOffset ?? start.serverStart.match(/(Z|[+-]\d{2}:\d{2})$/)?.[1];
@@ -250,6 +275,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     expansionStorage: { ...storage, totalMs: round(storage.totalMs), maxMs: round(storage.maxMs),
       hitchCountVsMaxGap: correlate(windows, row => row.storageHitches.count, row => row.maxGapMs) },
     timings, worstWindows, blocks,
+    ...(hostCounters && { hostCounters }),
     ...(clientComparison && { clientComparison }),
   };
 }

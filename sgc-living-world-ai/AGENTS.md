@@ -29,6 +29,8 @@ Build autonomous DayZ survivors that explore and loot, gather and craft, build a
 - Compare timing windows at similar process ages. Capture through the established recurrence window, which took over three hours on one live process. Record whether the bridge and native query ran during the exact worst update. Preserve terrain and physics errors for correlation.
 - Follow each capture by process identity. After an unexpected exit, preserve the interrupted sample, verify the new roster and resume with a separate capture. Keep crash dumps and raw operating system traces local.
 - Keep distance-based observation reduction opt-in. Treat distant eligibility as diagnostic data until physical suspension, save verification and restoration have passed isolated lifecycle tests. Keep combat, urgent survival and native transactions on current server state.
+- Time native Expansion callbacks separately from bridge checkpoints. Compare observer read operations, CPU time and update latency before adopting poll changes. Keep temporary diagnostic settings out of ordinary gameplay.
+- Continue independent gameplay and lifecycle fixtures while long performance captures run. Keep live acceptance gates separate and return to an unresolved engine issue when a new experiment can distinguish its possible causes.
 
 
 ## Evidence and release

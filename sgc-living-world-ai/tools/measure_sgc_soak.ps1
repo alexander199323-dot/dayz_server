@@ -2,7 +2,8 @@ param(
     [ValidateRange(30, 14400)][int]$Seconds = 1800,
     [ValidateRange(5, 120)][int]$IntervalSeconds = 20,
     [ValidateRange(1, 65535)][int]$QueryPort = 2305,
-    [ValidateRange(1, 65535)][int]$ObserverPort = 8790
+    [ValidateRange(1, 65535)][int]$ObserverPort = 8790,
+    [switch]$DetailedHost
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,6 +74,32 @@ function Read-SharedLength([string]$Path) {
     } catch { return $null }
 }
 
+function Compare-InterfaceCounters($Previous, $Current, [double]$Seconds) {
+    if (!$Previous -or !$Current) { return $null }
+    $totals = [ordered]@{
+        interfaces = 0; counterResets = 0; bytesPerSecond = 0.0
+        packetsReceivedDiscarded = 0; packetsOutboundDiscarded = 0
+        packetsReceivedErrors = 0; packetsOutboundErrors = 0
+    }
+    $fields = @('PacketsReceivedDiscarded','PacketsOutboundDiscarded','PacketsReceivedErrors','PacketsOutboundErrors')
+    foreach ($name in $Current.Keys) {
+        if (!$Previous.ContainsKey($name)) { continue }
+        $last = $Previous[$name]
+        $now = $Current[$name]
+        $bytes = [double]$now.BytesTotalPersec - [double]$last.BytesTotalPersec
+        if ($bytes -lt 0 -or ($fields | Where-Object { $now.$_ -lt $last.$_ })) {
+            $totals.counterResets++
+            continue
+        }
+        $totals.interfaces++
+        $totals.bytesPerSecond += $bytes / $Seconds
+        foreach ($field in $fields) { $totals[$field] += $now.$field - $last.$field }
+    }
+    if ($totals.interfaces -eq 0 -and $totals.counterResets -eq 0) { return $null }
+    $totals.bytesPerSecond = if ($totals.interfaces) { [Math]::Round($totals.bytesPerSecond, 1) } else { $null }
+    return $totals
+}
+
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $previous = $null
 $samples = 0
@@ -95,6 +122,18 @@ try {
         $committed = $null
         if ($memory) { $committed = [math]::Round($memory.CommittedBytes / 1MB) }
         $disk = Read-OptionalCounters 'Win32_PerfRawData_PerfDisk_PhysicalDisk' "Name='_Total'"
+        $logicalCpu = @()
+        $interfaceCounters = $null
+        if ($DetailedHost) {
+            $logicalCpu = @(Read-OptionalCounters 'Win32_PerfFormattedData_PerfOS_Processor' |
+                Where-Object Name -ne '_Total' | ForEach-Object {
+                    [ordered]@{ logicalId = $_.Name; busyPercent = [int]$_.PercentProcessorTime }
+                })
+            $interfaceCounters = @{}
+            foreach ($adapter in (Read-OptionalCounters 'Win32_PerfRawData_Tcpip_NetworkInterface')) {
+                $interfaceCounters[$adapter.Name] = $adapter
+            }
+        }
         $query = Read-LocalGameQuery
         $population = $null
         $heartbeat = $null
@@ -109,9 +148,11 @@ try {
         $writeMs = $null
         $diskReads = $null
         $diskWrites = $null
+        $network = $null
         if ($previous) {
             $span = $elapsed - $previous.elapsed
             $cores = [math]::Round(($cpu - $previous.cpu) / $span, 3)
+            if ($DetailedHost) { $network = Compare-InterfaceCounters $previous.interfaces $interfaceCounters $span }
             $hot = @(foreach ($threadId in $threads.Keys) {
                 if ($previous.threads.ContainsKey($threadId) -and $threads[$threadId] -ge $previous.threads[$threadId]) {
                     [pscustomobject]@{ id = $threadId; cores = [math]::Round(($threads[$threadId] - $previous.threads[$threadId]) / $span, 3) }
@@ -126,7 +167,7 @@ try {
                 if ($writeCount -gt 0) { $writeMs = 1000 * ([double]$disk.AvgDisksecPerWrite - [double]$previous.disk.AvgDisksecPerWrite) / $disk.Frequency_PerfTime / $writeCount }
             }
         }
-        Write-Record ([ordered]@{
+        $sample = [ordered]@{
             type = 'sample'; at = $at.ToString('o'); elapsed = [math]::Round($elapsed, 3); uptime = $heartbeat.uptime
             privateMiB = [math]::Round($current.PrivateMemorySize64 / 1MB); workingMiB = [math]::Round($current.WorkingSet64 / 1MB)
             serverCores = $cores; threadCount = $threads.Count; busyThreads = @($hot); availableMiB = $memory.AvailableMBytes
@@ -137,10 +178,15 @@ try {
             live = $population.active; clans = $population.clans; expeditions = $population.expeditions
             players = $query.players; loopbackQueryMs = $query.latencyMs
             localClient = [bool](Get-Process DayZ_x64 -ErrorAction SilentlyContinue)
-            diagnostic = [bool](Get-Process DayZDiag_x64 -ErrorAction SilentlyContinue)
+            diagnostic = [bool](Get-Process DayZDiag_x64,DayZServer_x64 -ErrorAction SilentlyContinue | Where-Object Id -ne $serverId)
             collectorMs = [math]::Round(($clock.Elapsed.TotalSeconds - $elapsed) * 1000)
-        })
-        $previous = @{ elapsed = $elapsed; cpu = $cpu; threads = $threads; disk = $disk }
+        }
+        if ($DetailedHost) {
+            $sample.hostCpu = $logicalCpu
+            $sample.hostNetwork = $network
+        }
+        Write-Record $sample
+        $previous = @{ elapsed = $elapsed; cpu = $cpu; threads = $threads; disk = $disk; interfaces = $interfaceCounters }
         $samples++
         if ($elapsed -ge $Seconds) { break }
         Start-Sleep -Milliseconds ([math]::Max(0, [math]::Round(1000 * ([math]::Min($Seconds, $samples * $IntervalSeconds) - $clock.Elapsed.TotalSeconds))))

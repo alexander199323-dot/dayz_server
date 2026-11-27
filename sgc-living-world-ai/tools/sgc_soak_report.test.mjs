@@ -29,7 +29,8 @@ test('reconciles a continuous soak across midnight and counts warnings before th
     ' 0:00:04.000 SCRIPT : [ExpansionEntityStorage] HITCH: 13ms',
     '00:00:12.000 SCRIPT : [ExpansionEntityStorage] HITCH: 18ms',
     performance('00:00:14.000', 74, 70, ' worst_gap_bridge_calls=1 worst_gap_bridge_ms=4 worst_gap_query_ms=3'
-      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 checkpoint=1,0.5,0.5'),
+      + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 checkpoint=1,0.5,0.5'
+      + ' worst_gap_expansion_ce_calls=2 worst_gap_expansion_ce_ms=8 expansion_ce=3,12,7'),
     performance('00:00:29.000', 89, 60),
     '00:00:31.000 SCRIPT : [ExpansionEntityStorage] HITCH: 32ms',
   ].join('\n'));
@@ -50,8 +51,11 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   await writeFile(join(dir, file), [
     { type: 'start', pid: 1, serverStart: '2026-11-26T23:59:00+01:00', scriptLog, rpt },
     { type: 'sample', uptime: 43, privateMiB: 400, players: 0, live: 30, loopbackQueryMs: 4 },
-    { type: 'sample', uptime: 63, privateMiB: 412, players: null, live: 30 },
-    { type: 'sample', uptime: 91, privateMiB: 424, players: 1, live: 30, localClient: true, loopbackQueryMs: 12 },
+    { type: 'sample', uptime: 63, privateMiB: 412, players: null, live: 30, hostCpu: [{ logicalId: '0', busyPercent: 80 }],
+      hostNetwork: { interfaces: 2, bytesPerSecond: 24000, packetsReceivedDiscarded: 2, counterResets: 0 } },
+    { type: 'sample', uptime: 91, privateMiB: 424, players: 1, live: 30, localClient: true, loopbackQueryMs: 12,
+      hostCpu: [{ logicalId: '0', busyPercent: 60 }, { logicalId: '1', busyPercent: 97 }],
+      hostNetwork: { interfaces: 1, bytesPerSecond: 18000, packetsReceivedDiscarded: 4, packetsOutboundErrors: 1, counterResets: 1 } },
     { type: 'end', reason: 'duration' },
   ].map(value => JSON.stringify(value)).join('\n'));
   const report = await reportSoak(join(dir, file), dir);
@@ -69,13 +73,22 @@ test('reconciles a continuous soak across midnight and counts warnings before th
   assert.equal(report.timings[0].seconds, 45);
   assert.equal(report.timings[0].phases.nearby_query.calls, 3);
   assert.deepEqual(report.timings[0].phases.checkpoint, { calls: 1, totalMs: 0.5, maxMs: 0.5, meanMs: 0.5 });
+  assert.deepEqual(report.timings[0].phases.expansion_ce, { calls: 3, totalMs: 12, maxMs: 7, meanMs: 4 });
   assert.deepEqual(report.timings[0].worstGapWork, {
     bridgeCalls: 1, bridgeMs: 4, nativeQueryMs: 3, beforeMissionMs: 61, missionParentMs: 2,
+    expansionCeCalls: 2, expansionCeMs: 8,
   });
   assert.deepEqual(report.worstWindows[0].worstGapWork, report.timings[0].worstGapWork);
   assert.equal(report.loopbackQuery.misses, 1);
   assert.equal(report.localClientObserved, true);
   assert.equal(report.memory.privateMiB.change, 24);
+  assert.equal(report.hostCounters.logicalProcessors[0].busyPercent.p95, 80);
+  assert.equal(report.hostCounters.logicalProcessors[1].busyPercent.max, 97);
+  assert.equal(report.hostCounters.networkInterfaces.bytesPerSecond.p95, 24000);
+  assert.equal(report.hostCounters.networkInterfaces.interfaceCount.min, 1);
+  assert.equal(report.hostCounters.networkInterfaces.packetsReceivedDiscarded, 6);
+  assert.equal(report.hostCounters.networkInterfaces.packetsOutboundErrors, 1);
+  assert.equal(report.hostCounters.networkInterfaces.counterResets, 1);
 });
 
 test('counts observed thread states and uses only adjacent CPU readings', () => {

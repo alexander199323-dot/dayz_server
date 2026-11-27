@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const phases = ['update', 'inventory', 'nearby', 'snapshot', 'bridge', 'nearby_query'];
-const phaseFields = [...phases, 'checkpoint'];
+const phaseFields = [...phases, 'checkpoint', 'expansion_ce'];
 export async function* readFrameWindows(path, first = 0, last = Infinity) {
   for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
     const start = line.indexOf('[SgcPerf] mode=');
@@ -25,6 +25,9 @@ export async function* readFrameWindows(path, first = 0, last = Infinity) {
         bridgeCalls: Number(row.worst_gap_bridge_calls), bridgeMs: Number(row.worst_gap_bridge_ms), nativeQueryMs: Number(row.worst_gap_query_ms),
         ...(row.worst_gap_before_mission_ms !== undefined && row.worst_gap_mission_parent_ms !== undefined && {
           beforeMissionMs: Number(row.worst_gap_before_mission_ms), missionParentMs: Number(row.worst_gap_mission_parent_ms),
+        }),
+        ...(row.worst_gap_expansion_ce_calls !== undefined && row.worst_gap_expansion_ce_ms !== undefined && {
+          expansionCeCalls: Number(row.worst_gap_expansion_ce_calls), expansionCeMs: Number(row.worst_gap_expansion_ce_ms),
         }),
       },
       nearbyReuseMs: row.nearby_reuse_ms ? Number(row.nearby_reuse_ms) : null,

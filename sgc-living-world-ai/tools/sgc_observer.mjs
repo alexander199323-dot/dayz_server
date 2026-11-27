@@ -1,9 +1,14 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { agentProfile } from './sgc_agent_profiles.mjs';
+import { observerJsonCache } from './sgc_observer_cache.mjs';
 import { nextSettlementMaterials, settlementOverview } from './sgc_settlements.mjs';
 
 const directory = new URL('../../profiles/IsuSurvivor/', import.meta.url);
+const readAuxiliary = process.env.SGC_OBSERVER_AUX_CACHE === '1'
+  ? observerJsonCache(directory).read
+  : name => readFile(new URL(name, directory), 'utf8')
+    .then(text => JSON.parse(text.replace(/^\uFEFF/, ''))).catch(() => null);
 const page = await readFile(new URL('./sgc_observer.html', import.meta.url));
 const histories = new Map();
 const tracks = new Map();
@@ -33,8 +38,7 @@ async function sample() {
       const { npc, command, seq, inventory, nearby_age_ms: observationAgeMs } = JSON.parse(file.replace(/^\uFEFF/, ''));
       if (!npc?.name) return null;
       const slot = filename.slice(6, -5);
-      const optional = prefix => readFile(new URL(prefix + slot + '.json', directory), 'utf8')
-        .then(raw => JSON.parse(raw.replace(/^\uFEFF/, ''))).catch(() => null);
+      const optional = prefix => readAuxiliary(prefix + slot + '.json');
       const [decision, memory, grudges] = await Promise.all([
         optional('sgc_decision_'), optional('sgc_world_memory_'), optional('sgc_grudges_'),
       ]);
@@ -88,8 +92,7 @@ async function sample() {
   }));
   agents = snapshots.filter(Boolean).sort((a, b) => Number(b.live) - Number(a.live) || a.name.localeCompare(b.name));
   projects = await Promise.all(settlementOverview(agents, costs).map(async project => {
-    const readLedger = prefix => readFile(new URL(prefix + project.team + '.json', directory), 'utf8')
-      .then(JSON.parse).catch(() => null);
+    const readLedger = prefix => readAuxiliary(prefix + project.team + '.json');
     const [ledger, construction] = await Promise.all([readLedger('sgc_reservations_'), readLedger('sgc_construction_')]);
     const confirmedConstruction = construction?.version === 1 && Array.isArray(construction.completed) ? construction.completed : [];
     const pendingHandoff = construction?.version === 1 ? construction.pendingHandoff : null;
@@ -111,7 +114,7 @@ async function sample() {
       nextBuild,
     };
   }));
-  const telemetry = await readFile(new URL('sgc_planner_metrics.json', directory), 'utf8').then(JSON.parse).catch(() => null);
+  const telemetry = await readAuxiliary('sgc_planner_metrics.json');
   metrics = telemetry?.sampledAt > now - 90000 ? telemetry : null;
   sampledAt = now;
 }

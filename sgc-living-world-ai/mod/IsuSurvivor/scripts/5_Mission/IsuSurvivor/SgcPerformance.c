@@ -5,6 +5,7 @@ class SgcPerformanceSettings
 	bool StaggerBridgeTicks;
 	int NearbyReuseMs;
 	bool MeasureMissionDispatch;
+	bool MeasureExpansionCe;
 	bool LodEnabled;
 	int LodFullMeters = 500;
 	int LodVirtualMeters = 1500;
@@ -41,6 +42,9 @@ class SgcPerformance
 	private static float s_MaxGapQueryMs;
 	private static float s_MaxGapBeforeMissionMs = -1.0;
 	private static float s_MaxGapParentMs = -1.0;
+	private static bool s_MaxGapCeMeasured;
+	private static int s_MaxGapCeCalls;
+	private static float s_MaxGapCeMs;
 	private static float s_MaxTimesliceMs;
 	private static int s_BridgeCallsThisFrame;
 	private static int s_MaxBridgeCallsPerFrame;
@@ -76,6 +80,7 @@ class SgcPerformance
 			return;
 
 		s_MeasureMissionDispatch = settings.MeasureMissionDispatch;
+		SgcExpansionCeTiming.Configure(settings.MeasureExpansionCe);
 		for (int bucket = 0; bucket <= LAST_BUCKET_MS; bucket++)
 			s_FrameBuckets.Insert(0);
 
@@ -110,6 +115,7 @@ class SgcPerformance
 			return;
 
 		s_MeasureMissionDispatch = s_WindowSeconds > 0 && settings.MeasureMissionDispatch;
+		SgcExpansionCeTiming.Configure(s_WindowSeconds > 0 && settings.MeasureExpansionCe);
 		SgcSimulationLod.Configure(settings);
 		int interval = Math.Clamp(settings.NearbyReuseMs, 0, 4000);
 		if (interval == s_NearbyReuseMs)
@@ -161,6 +167,8 @@ class SgcPerformance
 			s_BridgeCallsThisFrame = 0;
 			s_BridgeMsThisFrame = 0;
 			s_QueryMsThisFrame = 0;
+			SgcExpansionCeTiming.ResetFrame();
+			SgcExpansionCeTiming.ResetWindow();
 			return;
 		}
 
@@ -180,6 +188,12 @@ class SgcPerformance
 			s_MaxGapBridgeCalls = s_BridgeCallsThisFrame;
 			s_MaxGapBridgeMs = s_BridgeMsThisFrame;
 			s_MaxGapQueryMs = s_QueryMsThisFrame;
+			s_MaxGapCeMeasured = SgcExpansionCeTiming.Enabled;
+			if (s_MaxGapCeMeasured)
+			{
+				s_MaxGapCeCalls = SgcExpansionCeTiming.FrameCalls;
+				s_MaxGapCeMs = SgcExpansionCeTiming.FrameMs;
+			}
 			s_MaxGapBeforeMissionMs = -1.0;
 			s_MaxGapParentMs = -1.0;
 			if (missionEntry >= previousFrame && parentFinished >= missionEntry)
@@ -194,6 +208,8 @@ class SgcPerformance
 		s_BridgeCallsThisFrame = 0;
 		s_BridgeMsThisFrame = 0;
 		s_QueryMsThisFrame = 0;
+		if (SgcExpansionCeTiming.Enabled)
+			SgcExpansionCeTiming.ResetFrame();
 
 		if (now - s_WindowStarted >= s_WindowSeconds)
 			Report(now);
@@ -209,6 +225,12 @@ class SgcPerformance
 			s_PhaseCalls[phase] = 0;
 			s_PhaseTotalMs[phase] = 0;
 			s_PhaseMaxMs[phase] = 0;
+		}
+		if (SgcExpansionCeTiming.Enabled || SgcExpansionCeTiming.WindowCalls > 0)
+		{
+			phases += " expansion_ce=" + SgcExpansionCeTiming.WindowCalls.ToString();
+			phases += "," + SgcExpansionCeTiming.WindowMs.ToString() + "," + SgcExpansionCeTiming.MaxCallMs.ToString();
+			SgcExpansionCeTiming.ResetWindow();
 		}
 
 		string buckets;
@@ -231,6 +253,8 @@ class SgcPerformance
 		string gapWork = " worst_gap_bridge_calls=" + s_MaxGapBridgeCalls.ToString() + " worst_gap_bridge_ms=" + s_MaxGapBridgeMs.ToString() + " worst_gap_query_ms=" + s_MaxGapQueryMs.ToString();
 		if (s_MaxGapBeforeMissionMs >= 0.0)
 			gapWork += " worst_gap_before_mission_ms=" + s_MaxGapBeforeMissionMs.ToString() + " worst_gap_mission_parent_ms=" + s_MaxGapParentMs.ToString();
+		if (s_MaxGapCeMeasured)
+			gapWork += " worst_gap_expansion_ce_calls=" + s_MaxGapCeCalls.ToString() + " worst_gap_expansion_ce_ms=" + s_MaxGapCeMs.ToString();
 		string window = "[SgcPerf] mode=" + mode + " uptime=" + now.ToString() + " seconds=" + seconds.ToString();
 		window += " frames=" + s_Frames.ToString() + " over50=" + s_FramesOver50Ms.ToString() + " over100=" + s_FramesOver100Ms.ToString();
 		window += " max_gap_ms=" + s_MaxGapMs.ToString() + " max_timeslice_ms=" + s_MaxTimesliceMs.ToString();
@@ -247,6 +271,9 @@ class SgcPerformance
 		s_MaxGapQueryMs = 0;
 		s_MaxGapBeforeMissionMs = -1.0;
 		s_MaxGapParentMs = -1.0;
+		s_MaxGapCeMeasured = false;
+		s_MaxGapCeCalls = 0;
+		s_MaxGapCeMs = 0.0;
 		s_MaxTimesliceMs = 0;
 		s_MaxBridgeCallsPerFrame = 0;
 		s_MaxBridgeMsPerFrame = 0;
