@@ -109,6 +109,7 @@ class SgcPerformance
 		if (!JsonFileLoader<SgcPerformanceSettings>.LoadFile(SETTINGS_FILE, settings, error) || !settings || settings.Version != 1)
 			return;
 
+		s_MeasureMissionDispatch = s_WindowSeconds > 0 && settings.MeasureMissionDispatch;
 		SgcSimulationLod.Configure(settings);
 		int interval = Math.Clamp(settings.NearbyReuseMs, 0, 4000);
 		if (interval == s_NearbyReuseMs)

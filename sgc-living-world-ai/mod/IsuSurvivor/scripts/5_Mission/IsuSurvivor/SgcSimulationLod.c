@@ -59,8 +59,9 @@ class SgcSimulationLod
 		int hysteresis = Math.Clamp(settings.LodHysteresisMeters, 50, 500);
 		int quiet = Math.Clamp(settings.LodQuietSeconds, 2, 60);
 		int reuse = Math.Clamp(settings.LodNearbyReuseMs, 1000, 4000);
-		if (s_Enabled == settings.LodEnabled && fullMeters == s_FullMeters && virtualMeters == s_VirtualMeters
-			&& hysteresis == s_HysteresisMeters && quiet == s_QuietSeconds && reuse == s_ReuseMs)
+		bool sameDistance = fullMeters == s_FullMeters && virtualMeters == s_VirtualMeters && hysteresis == s_HysteresisMeters;
+		bool sameInterval = quiet == s_QuietSeconds && reuse == s_ReuseMs;
+		if (s_Enabled == settings.LodEnabled && sameDistance && sameInterval)
 			return;
 
 		bool wasEnabled = s_Enabled;
