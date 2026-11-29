@@ -73,6 +73,12 @@ function memoryChange(samples, key) {
   return { first, last, change: last - first, min: Math.min(...data.map(row => row[key])), max: Math.max(...data.map(row => row[key])) };
 }
 
+function reportProcessIo(samples) {
+  const fields = ['readMiBPerSecond', 'writeMiBPerSecond', 'pageFaultsPerSecond'];
+  const summary = Object.fromEntries(fields.map(field => [field, distribution(samples.map(row => row.serverProcess?.[field]))]));
+  return Object.values(summary).some(Boolean) ? summary : null;
+}
+
 function reportHostCounters(samples) {
   const processors = new Map();
   for (const sample of samples) {
@@ -163,6 +169,29 @@ function pairClientWindows(client, timeline, windows) {
     windowsAtLeast100Ms: countWindows('over100'),
     windows: pairs.map(({ from, until, ...window }) =>
       ({ from: new Date(from).toISOString(), until: new Date(until).toISOString(), ...window })) };
+}
+
+function workloadLabel(window, heartbeats, intervalSeconds) {
+  if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) return 'unknown';
+
+  const first = heartbeats.findLastIndex(row => row.uptime <= window.end - window.seconds);
+  const last = heartbeats.findIndex(row => row.uptime >= window.end);
+  if (first < 0 || last < first || heartbeats[last].uptime - heartbeats[first].uptime > 2 * intervalSeconds) {
+    return 'unknown';
+  }
+
+  const { players, rustClient, diagnostic, localClient } = heartbeats[first];
+  for (let index = first + 1; index <= last; index++) {
+    const row = heartbeats[index];
+    if (row.uptime <= heartbeats[index - 1].uptime || row.players !== players || row.rustClient !== rustClient
+      || row.diagnostic !== diagnostic || row.localClient !== localClient) return 'unknown';
+  }
+
+  if (rustClient === true || diagnostic === true) return 'contended';
+  if (rustClient !== false || diagnostic !== false) return 'unknown';
+  if (Number.isInteger(players) && players > 0) return 'connected';
+  if (players === 0 && localClient === false) return 'idle';
+  return 'unknown';
 }
 
 export async function reportSoak(path, profilePath, { clientCsv, clientPid, clientOffset } = {}) {
@@ -263,10 +292,26 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     const until = Math.min(last, from + 300);
     const subset = windows.filter(window => window.end > from && window.end <= until);
     const readings = heartbeats.filter(row => row.uptime >= from && row.uptime <= until);
+    const serverProcess = reportProcessIo(readings);
+    const rustReadings = readings.filter(row => typeof row.rustClient === 'boolean');
     blocks.push({ from, until, samples: readings.length, privateMiB: memoryChange(readings, 'privateMiB'),
+      ...(serverProcess && { serverProcess }),
+      ...(rustReadings.length > 0 && { rustClientSamples: rustReadings.filter(row => row.rustClient).length,
+        rustStatusSamples: rustReadings.length }),
       warningCount: subset.reduce((sum, row) => sum + row.clutter + row.pond, 0), timings: await summarizeFrameWindows(subset) });
   }
   const timings = await summarizeFrameWindows(windows);
+  const workloadWindows = new Map(['contended', 'connected', 'idle', 'unknown'].map(label => [label, []]));
+  for (const window of windows) {
+    const label = workloadLabel(window, heartbeats, start.intervalSeconds);
+    workloadWindows.get(label).push(window);
+  }
+  const workloadTimings = [];
+  for (const [label, subset] of workloadWindows) {
+    if (subset.length) {
+      workloadTimings.push({ label, count: subset.length, timings: await summarizeFrameWindows(subset) });
+    }
+  }
   const storage = windows.reduce((total, { storageHitches }) => ({
     count: total.count + storageHitches.count,
     totalMs: total.totalMs + storageHitches.totalMs,
@@ -286,6 +331,8 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   const privateMiB = memoryChange(heartbeats, 'privateMiB');
   const sampledPlayers = samples.filter(row => Number.isInteger(row.players));
   const hostCounters = reportHostCounters(samples);
+  const serverProcess = reportProcessIo(samples);
+  const rustReadings = samples.filter(row => typeof row.rustClient === 'boolean');
   let clientComparison;
   if (clientCsv) {
     const localOffset = clientOffset ?? start.serverStart.match(/(Z|[+-]\d{2}:\d{2})$/)?.[1];
@@ -297,13 +344,17 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     reason: end.type === 'end' ? end.reason : 'incomplete_capture', samples: samples.length, firstUptime: first, lastUptime: last,
     roster: distribution(samples.map(row => row.live)), humanPlayers: distribution(sampledPlayers.map(row => row.players)),
     localClientObserved: samples.some(row => row.localClient), diagnosticObserved: samples.some(row => row.diagnostic),
+    ...(rustReadings.length > 0 && { rustClient: { observedSamples: rustReadings.filter(row => row.rustClient).length,
+      statusSamples: rustReadings.length, privateMiB: distribution(rustReadings.map(row => row.rustPrivateMiB)),
+      workingMiB: distribution(rustReadings.map(row => row.rustWorkingMiB)) } }),
     reuseMs: [...new Set(windows.map(row => row.nearbyReuseMs))],
     memory: { privateMiB, workingMiB: memoryChange(samples, 'workingMiB'), privateMiBPerHour: privateMiB ? round(privateMiB.change / uptimeHours) : null,
       committedMiB: memoryChange(samples, 'committedMiB'), availableMiB: distribution(samples.map(row => row.availableMiB)) },
     io: { hardFaultReadOperationsPerSecond: distribution(samples.map(row => row.pageReadsPerSecond)),
       readsPerSecond: distribution(samples.map(row => row.diskReadsPerSecond)), writesPerSecond: distribution(samples.map(row => row.diskWritesPerSecond)),
       readMs: distribution(samples.map(row => row.avgDiskReadMs)), writeMs: distribution(samples.map(row => row.avgDiskWriteMs)),
-      rptBytes: memoryChange(samples, 'rptBytes'), errorBytes: memoryChange(samples, 'errorBytes') },
+      rptBytes: memoryChange(samples, 'rptBytes'), errorBytes: memoryChange(samples, 'errorBytes'),
+      ...(serverProcess && { serverProcess }) },
     cpu: { serverCores: distribution(samples.map(row => row.serverCores)),
       hottestThreadCores: distribution(samples.map(row => row.busyThreads?.[0]?.cores)) },
     loopbackQuery: { replies: sampledPlayers.length, misses: samples.length - sampledPlayers.length,
@@ -316,7 +367,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
       errorCountVsMaxGap: correlate(windows, row => row.physicsErrors, row => row.maxGapMs) },
     expansionStorage: { ...storage, totalMs: round(storage.totalMs), maxMs: round(storage.maxMs),
       hitchCountVsMaxGap: correlate(windows, row => row.storageHitches.count, row => row.maxGapMs) },
-    timings, worstWindows, blocks,
+    timings, worstWindows, blocks, workloadTimings,
     ...(hostCounters && { hostCounters }),
     ...(clientComparison && { clientComparison }),
   };

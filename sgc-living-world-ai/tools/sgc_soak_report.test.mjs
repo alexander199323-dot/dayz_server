@@ -35,7 +35,7 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
       + ' worst_gap_before_mission_ms=61 worst_gap_mission_parent_ms=2 worst_gap_end_offset_ms=1000 checkpoint=1,0.5,0.5'
       + ' worst_gap_expansion_ce_calls=2 worst_gap_expansion_ce_ms=8 expansion_ce=3,12,7'
       + ' worst_gap_snapshot_ms=1 worst_gap_snapshot_json_ms=0.4 worst_gap_snapshot_io_ms=0.6'
-      + ' snapshot_json=1,0.4,0.4 snapshot_io=1,0.6,0.6'),
+      + ' snapshot_json=1,0.4,0.4 snapshot_io=1,0.6,0.6 nearby_reduced_radius_query=1,3,3'),
     performance('00:00:29.000', 89, 60, ' worst_gap_end_offset_ms=15000'),
     '00:00:31.000 SCRIPT : [ExpansionEntityStorage] HITCH: 32ms',
   ].join('\n'));
@@ -57,12 +57,15 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
   await writeFile(join(dir, file), [
     { type: 'start', pid: 1, serverStart: '2026-11-26T23:59:00+01:00',
       scriptLog: 'script_2026-11-26_23-59-00.log', rpt: 'DayZServer_x64_2026-11-26_23-59-00.RPT' },
-    { type: 'sample', uptime: 43, privateMiB: 400, players: 0, live: 30, loopbackQueryMs: 4 },
+    { type: 'sample', uptime: 43, privateMiB: 400, players: 0, live: 30, loopbackQueryMs: 4, rustClient: false },
     { type: 'sample', uptime: 63, privateMiB: 412, players: null, live: 30, hostCpu: [{ logicalId: '0', busyPercent: 80 }],
-      hostNetwork: { interfaces: 2, bytesPerSecond: 24000, packetsReceivedDiscarded: 2, counterResets: 0 } },
+      hostNetwork: { interfaces: 2, bytesPerSecond: 24000, packetsReceivedDiscarded: 2, counterResets: 0 },
+      serverProcess: { readMiBPerSecond: 1.5, writeMiBPerSecond: 0, pageFaultsPerSecond: 60 },
+      rustClient: true, rustPrivateMiB: 23000, rustWorkingMiB: 8500 },
     { type: 'sample', uptime: 91, privateMiB: 424, players: 1, live: 30, localClient: true, loopbackQueryMs: 12,
       hostCpu: [{ logicalId: '0', busyPercent: 60 }, { logicalId: '1', busyPercent: 97 }],
-      hostNetwork: { interfaces: 1, bytesPerSecond: 18000, packetsReceivedDiscarded: 4, packetsOutboundErrors: 1, counterResets: 1 } },
+      hostNetwork: { interfaces: 1, bytesPerSecond: 18000, packetsReceivedDiscarded: 4, packetsOutboundErrors: 1, counterResets: 1 },
+      serverProcess: { readMiBPerSecond: 0, writeMiBPerSecond: 0.6 } },
     { type: 'end', reason: 'duration' },
   ].map(value => JSON.stringify(value)).join('\n'));
   const report = await reportSoak(join(dir, file), dir);
@@ -85,6 +88,7 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
   assert.ok(report.worstWindows.slice(1).every(window => !window.worstGapLogEvents));
   assert.equal(report.timings[0].seconds, 45);
   assert.equal(report.timings[0].phases.nearby_query.calls, 3);
+  assert.deepEqual(report.timings[0].phases.nearby_reduced_radius_query, { calls: 1, totalMs: 3, maxMs: 3, meanMs: 3 });
   assert.deepEqual(report.timings[0].phases.checkpoint, { calls: 1, totalMs: 0.5, maxMs: 0.5, meanMs: 0.5 });
   assert.deepEqual(report.timings[0].phases.expansion_ce, { calls: 3, totalMs: 12, maxMs: 7, meanMs: 4 });
   assert.deepEqual(report.timings[0].phases.snapshot_io, { calls: 1, totalMs: 0.6, maxMs: 0.6, meanMs: 0.6 });
@@ -97,6 +101,15 @@ test('finds a unique delayed log pair and counts warnings across midnight', asyn
   assert.equal(report.loopbackQuery.misses, 1);
   assert.equal(report.localClientObserved, true);
   assert.equal(report.memory.privateMiB.change, 24);
+  assert.equal(report.io.serverProcess.readMiBPerSecond.count, 2);
+  assert.equal(report.io.serverProcess.readMiBPerSecond.min, 0);
+  assert.deepEqual(report.io.serverProcess.pageFaultsPerSecond, { count: 1, min: 60, max: 60, p50: 60, p95: 60 });
+  assert.deepEqual(report.blocks[0].serverProcess, report.io.serverProcess);
+  assert.equal(report.blocks[0].rustClientSamples, 1);
+  assert.equal(report.blocks[0].rustStatusSamples, 2);
+  assert.equal(report.rustClient.statusSamples, 2);
+  assert.equal(report.rustClient.privateMiB.max, 23000);
+  assert.equal(report.rustClient.workingMiB.max, 8500);
   assert.equal(report.hostCounters.logicalProcessors[0].busyPercent.p95, 80);
   assert.equal(report.hostCounters.logicalProcessors[1].busyPercent.max, 97);
   assert.equal(report.hostCounters.networkInterfaces.bytesPerSecond.p95, 24000);
@@ -125,6 +138,74 @@ test('counts observed thread states and uses only adjacent CPU readings', () => 
     { id: 31, cpuMs: 70, samples: 3, states: { 'Wait:UserRequest': 1, Running: 1, Ready: 1 } },
     { id: 32, cpuMs: 0, samples: 2, states: { Running: 1, 'Wait:ExecutionDelay': 1 } },
   ]);
+});
+
+test('partitions complete frame windows only when their workload observations agree', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sgc-workload-'));
+  const scriptLog = 'script_2026-11-28_12-00-00.log';
+  const rpt = 'DayZServer_x64_2026-11-28_12-00-00.RPT';
+  const capture = join(dir, 'soak.jsonl');
+  t.after(async () => {
+    await Promise.all([unlink(join(dir, scriptLog)), unlink(join(dir, rpt)), unlink(capture)]);
+    await rmdir(dir);
+  });
+
+  const windows = [[5, 250], [15, 16], [35, 65], [45, 98], [75, 135],
+    [105, 138], [135, 50], [165, 25], [195, 101], [210, 201]];
+  await writeFile(join(dir, scriptLog), windows.map(([uptime, gap]) => {
+    const clock = new Date(Date.UTC(2026, 10, 28, 12) + uptime * 1000).toISOString().slice(11, 23);
+    return clock + ` SCRIPT : [SgcPerf] mode=staggered uptime=${uptime} seconds=15 frames=10`
+      + ` over50=${Number(gap >= 50)} over100=${Number(gap >= 100)} max_gap_ms=${gap}`
+      + ` max_timeslice_ms=33 max_bridge_calls=1 max_bridge_ms=5 gap_buckets=1:9,${gap}:1`;
+  }).join('\n'));
+  await writeFile(join(dir, rpt), '');
+
+  const samples = [
+    [0, 0, false, false, false],
+    [10, 0, false, false, false],
+    [20, 0, false, false, false],
+    [30, 2, false, true, false],
+    [40, 2, false, true, false],
+    [50, 2, false, true, false],
+    [60, 0, true, false, false],
+    [70, 0, true, false, false],
+    [80, 0, true, false, false],
+    [110, 0, true, false, false],
+    [120, 0, undefined, false, false],
+    [130, 0, undefined, false, false],
+    [140, 0, undefined, false, false],
+    [150, 0, false, true, false],
+    [160, 0, false, true, false],
+    [170, 0, false, true, false],
+    [180, 0, false, false, true],
+    [190, 0, false, false, true],
+    [200, 0, false, false, true],
+  ].map(([uptime, players, rustClient, localClient, diagnostic]) =>
+    ({ type: 'sample', uptime, players, rustClient, localClient, diagnostic }));
+  const start = { type: 'start', pid: 1, serverStart: '2026-11-28T12:00:00+01:00', scriptLog, rpt };
+  const writeCapture = intervalSeconds => writeFile(capture, [
+    { ...start, intervalSeconds }, ...samples, { type: 'end', reason: 'duration' },
+  ].map(row => JSON.stringify(row)).join('\n'));
+
+  await writeCapture(10);
+  const report = await reportSoak(capture, dir);
+  const cohorts = Object.fromEntries(report.workloadTimings.map(({ label, count, timings: [timings] }) =>
+    [label, { count, largestGap: timings.maxGapMs }]));
+  assert.deepEqual(cohorts, {
+    contended: { count: 2, largestGap: 135 },
+    connected: { count: 1, largestGap: 98 },
+    idle: { count: 1, largestGap: 16 },
+    unknown: { count: 4, largestGap: 138 },
+  });
+  assert.equal(report.timings[0].windows, 8);
+  for (const field of ['windows', 'frames', 'over50', 'over100']) {
+    const total = report.workloadTimings.reduce((sum, row) => sum + row.timings[0][field], 0);
+    assert.equal(total, report.timings[0][field], field);
+  }
+
+  await writeCapture(undefined);
+  const legacy = await reportSoak(capture, dir);
+  assert.deepEqual(legacy.workloadTimings, [{ label: 'unknown', count: 8, timings: report.timings }]);
 });
 
 test('pairs complete server windows with real-format client times and excludes partial windows', async t => {

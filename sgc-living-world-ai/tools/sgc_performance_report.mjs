@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
 const phases = ['update', 'inventory', 'nearby', 'snapshot', 'bridge', 'nearby_query'];
-const phaseFields = [...phases, 'checkpoint', 'expansion_ce', 'snapshot_json', 'snapshot_io'];
+const phaseFields = [...phases, 'checkpoint', 'expansion_ce', 'snapshot_json', 'snapshot_io', 'nearby_reduced_radius_query'];
 export async function* readFrameWindows(path, first = 0, last = Infinity) {
   for await (const line of createInterface({ input: createReadStream(path), crlfDelay: Infinity })) {
     const start = line.indexOf('[SgcPerf] mode=');

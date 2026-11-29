@@ -79,6 +79,26 @@ function Read-SharedLength([string]$Path) {
     } catch { return $null }
 }
 
+function Compare-ProcessCounters($Previous, $Current, [double]$Seconds) {
+    if (!$Previous -or !$Current.CreationDate -or $Seconds -le 0 -or $Previous.CreationDate -ne $Current.CreationDate) { return $null }
+    $fields = [ordered]@{
+        readMiBPerSecond = 'ReadTransferCount'
+        writeMiBPerSecond = 'WriteTransferCount'
+        pageFaultsPerSecond = 'PageFaults'
+    }
+    $result = [ordered]@{}
+    foreach ($name in $fields.Keys) {
+        $field = $fields[$name]
+        if ($null -eq $Previous.$field -or $null -eq $Current.$field) { continue }
+        $change = [decimal]$Current.$field - [decimal]$Previous.$field
+        if ($change -lt 0) { continue }
+        $scale = if ($field -eq 'PageFaults') { 1 } else { 1MB }
+        $result[$name] = [math]::Round([double]$change / $Seconds / $scale, 3)
+    }
+    if ($result.Count) { return $result }
+    return $null
+}
+
 function Compare-InterfaceCounters($Previous, $Current, [double]$Seconds) {
     if (!$Previous -or !$Current) { return $null }
     $totals = [ordered]@{
@@ -129,7 +149,12 @@ try {
         $disk = Read-OptionalCounters 'Win32_PerfRawData_PerfDisk_PhysicalDisk' "Name='_Total'"
         $logicalCpu = @()
         $interfaceCounters = $null
+        $processCounters = $null
+        $processCounterTime = $null
         if ($DetailedHost) {
+            $processCounters = Read-OptionalCounters 'Win32_Process' "ProcessId=$serverId"
+            $processCounterTime = $clock.Elapsed.TotalSeconds
+            $rust = @(Get-Process RustClient -ErrorAction SilentlyContinue)
             $logicalCpu = @(Read-OptionalCounters 'Win32_PerfFormattedData_PerfOS_Processor' |
                 Where-Object Name -ne '_Total' | ForEach-Object {
                     [ordered]@{ logicalId = $_.Name; busyPercent = [int]$_.PercentProcessorTime }
@@ -154,10 +179,14 @@ try {
         $diskReads = $null
         $diskWrites = $null
         $network = $null
+        $serverProcess = $null
         if ($previous) {
             $span = $elapsed - $previous.elapsed
             $cores = [math]::Round(($cpu - $previous.cpu) / $span, 3)
-            if ($DetailedHost) { $network = Compare-InterfaceCounters $previous.interfaces $interfaceCounters $span }
+            if ($DetailedHost) {
+                $network = Compare-InterfaceCounters $previous.interfaces $interfaceCounters $span
+                $serverProcess = Compare-ProcessCounters $previous.process $processCounters ($processCounterTime - $previous.processTime)
+            }
             $hot = @(foreach ($threadId in $threads.Keys) {
                 if ($previous.threads.ContainsKey($threadId) -and $threads[$threadId] -ge $previous.threads[$threadId]) {
                     [pscustomobject]@{ id = $threadId; cores = [math]::Round(($threads[$threadId] - $previous.threads[$threadId]) / $span, 3) }
@@ -189,9 +218,16 @@ try {
         if ($DetailedHost) {
             $sample.hostCpu = $logicalCpu
             $sample.hostNetwork = $network
+            $sample.serverProcess = $serverProcess
+            $sample.rustClient = $rust.Count -gt 0
+            if ($rust.Count) {
+                $sample.rustPrivateMiB = [math]::Round(($rust | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)
+                $sample.rustWorkingMiB = [math]::Round(($rust | Measure-Object WorkingSet64 -Sum).Sum / 1MB)
+            }
         }
         Write-Record $sample
-        $previous = @{ elapsed = $elapsed; cpu = $cpu; threads = $threads; disk = $disk; interfaces = $interfaceCounters }
+        $previous = @{ elapsed = $elapsed; cpu = $cpu; threads = $threads; disk = $disk; interfaces = $interfaceCounters
+            process = $processCounters; processTime = $processCounterTime }
         $samples++
         if ($elapsed -ge $Seconds) { break }
         Start-Sleep -Milliseconds ([math]::Max(0, [math]::Round(1000 * ([math]::Min($Seconds, $samples * $IntervalSeconds) - $clock.Elapsed.TotalSeconds))))
