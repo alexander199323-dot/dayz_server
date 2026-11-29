@@ -1,0 +1,80 @@
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+const issuesUrl = 'https://api.github.com/repos/alexander199323-dot/dayz_server/issues?state=open&labels=sgc-ready&per_page=50';
+const taskPattern = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/;
+
+export async function readApprovedAssignments({ approvedIssues, trustedAuthors, completedTasks = [], token, fetcher = fetch }) {
+  const authors = new Map(trustedAuthors.map(({ id, login }) => [id, login]));
+  if (!token || !authors.size || [...authors].some(([id, login]) =>
+    !Number.isSafeInteger(id) || id <= 0 || typeof login !== 'string' || !/^[A-Za-z0-9-]+$/.test(login))) {
+    throw new Error('An authenticated GitHub session and configured supervisor identities are required.');
+  }
+  const approvals = new Map();
+  for (const { number, taskId, priority = 0 } of approvedIssues) {
+    if (!Number.isSafeInteger(number) || number <= 0 || !taskPattern.test(taskId) || !Number.isSafeInteger(priority)
+      || approvals.has(number)) {
+      throw new Error('Each local approval requires a unique issue number, valid task ID and integer priority.');
+    }
+    approvals.set(number, { taskId, priority });
+  }
+  if (!approvals.size) return { status: 'no_approvals', assignments: [] };
+
+  let response;
+  try {
+    response = await fetcher(issuesUrl, {
+      headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    return { status: 'offline', assignments: [] };
+  }
+  if (!response.ok) {
+    const throttled = response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0';
+    const retryValue = response.headers.get('retry-after');
+    const retrySeconds = retryValue && /^\d+$/.test(retryValue) ? Number(retryValue) : 600;
+    return {
+      status: throttled ? 'throttled' : ('http_' + response.status),
+      assignments: [],
+      ...(throttled ? { retryAfterSeconds: Math.max(60, retrySeconds) } : {}),
+    };
+  }
+  let issues;
+  try { issues = await response.json(); } catch { return { status: 'invalid_response', assignments: [] }; }
+  if (!Array.isArray(issues) || issues.length > 50) return { status: 'invalid_response', assignments: [] };
+
+  const completed = new Set(completedTasks);
+  const assignments = [];
+  for (const issue of issues) {
+    const approval = approvals.get(issue?.number);
+    if (!approval || completed.has(approval.taskId) || issue.pull_request || issue.state !== 'open') continue;
+    const author = authors.get(issue.user?.id);
+    if (!author || issue.user.login !== author || !['OWNER', 'MEMBER', 'COLLABORATOR'].includes(issue.author_association)
+      || !issue.labels?.some(({ name }) => name === 'sgc-ready')) continue;
+    if (typeof issue.title !== 'string' || !issue.title.startsWith('[' + approval.taskId + ']')) continue;
+    assignments.push({ number: issue.number, taskId: approval.taskId, priority: approval.priority });
+  }
+  assignments.sort((a, b) => b.priority - a.priority || a.number - b.number);
+  return { status: 'ok', assignments: assignments.filter(({ taskId }) => {
+    if (completed.has(taskId)) return false;
+    completed.add(taskId);
+    return true;
+  }) };
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    const config = JSON.parse(await readFile(process.argv[2], 'utf8'));
+    const result = await readApprovedAssignments({
+      approvedIssues: config.approvedIssues,
+      trustedAuthors: config.trustedAuthors,
+      completedTasks: config.completedTasks,
+      token: process.env.SGC_GITHUB_TOKEN,
+    });
+    console.log(JSON.stringify(result));
+  } catch {
+    console.error('Could not read the approved GitHub queue. Check the local approval file and GitHub authentication.');
+    process.exitCode = 1;
+  }
+}

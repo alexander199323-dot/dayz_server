@@ -1,0 +1,35 @@
+# SGC development orchestrator prototype
+
+The sandbox supervisor runs one bounded file-edit task on a Windows test checkout. It uses Codex CLI first and can hand off to GitHub Copilot CLI. The Windows job object owns the worker and descendants. A named mutex prevents concurrent supervisors for the same sandbox. Pause and stop end the current worker and retain the working tree. An abrupt supervisor exit also closes the process job.
+
+## Verify the sandbox
+
+Run the PowerShell test from the repository root. It creates disposable Git repositories under `build` and exercises quota handoff, unexpected exit, both providers unavailable, cooldown recovery, duplicate starts, pause, resume, stop and abrupt supervisor exit. The optional live check uses the signed-in Codex CLI.
+
+```powershell
+& .\tools\test_sgc_dev_orchestrator.ps1
+& .\tools\test_sgc_dev_orchestrator.ps1 -LiveCodex
+node --test .\tools\sgc_dev_queue.test.mjs
+```
+
+To operate a sandbox made by the test, use its path with the matching command. A sandbox used to verify startup must have a committed baseline containing only `fixture.txt`. The supervisor confirms that one unstaged edit to that file matches the expected content and that Git HEAD still matches the baseline.
+
+```powershell
+& .\tools\sgc_dev_orchestrator.ps1 -Action Start -Sandbox $sandbox -Provider codex
+& .\tools\sgc_dev_orchestrator.ps1 -Action Status -Sandbox $sandbox
+& .\tools\sgc_dev_orchestrator.ps1 -Action Pause -Sandbox $sandbox
+& .\tools\sgc_dev_orchestrator.ps1 -Action Resume -Sandbox $sandbox
+& .\tools\sgc_dev_orchestrator.ps1 -Action Stop -Sandbox $sandbox
+```
+
+Run controls from a second shell while the foreground supervisor is active. Resume clears a pause or stop request. Issue Start again when the previous supervisor has exited. Status and control files are in the sandbox's `.git` directory. Status contains verification results, timestamps, provider exit classifications and retry times. Inspect retained working files to review an interrupted attempt.
+
+## Optional GitHub assignment
+
+The read-only queue accepts a local approval file with `trustedAuthors` entries containing GitHub `id` and `login`, `approvedIssues` entries containing `number`, `taskId` and optional `priority`, and optional `completedTasks` task IDs. Provide a GitHub credential with issue-read access to the queue process as `SGC_GITHUB_TOKEN`. Keep the approval file and credential outside source control. Use `-QueueApprovalPath $approvalFile` for issue-gated sandbox runs, or inspect eligible IDs with `node .\tools\sgc_dev_queue.mjs $approvalFile`.
+
+The sandbox supports `ORCH-MVP` only. The queue passes locally approved IDs and priority to the supervisor. It does not send remote issue text to workers. The credential is removed from the worker's environment before launch.
+
+## Local verification and remaining checks
+
+The Windows fixtures and the real authenticated Codex smoke passed on the development host. The standalone Copilot CLI and its authenticated smoke, a live authenticated assigned issue, and a report to that issue still need verification. The prototype runs in dedicated scratch checkouts. Shared-source dispatch, session continuation, issue reporting and unattended operation remain disabled.
