@@ -82,6 +82,17 @@ export function recordConstructionReceipt(project, pending, command, now) {
   if (!step || typeof step.x !== 'number' || typeof step.z !== 'number'
     || !Number.isFinite(step.x) || !Number.isFinite(step.z)) return project;
   if (!verifiedConstructionStep(step, command)) return project;
+  const pose = command.build_pose;
+  if (pose != null) {
+    const expected = { headquarters: 'BSBB_HQ_T1', frame: 'BSBB_FOUND4_FR', floor: 'BSBB_FOUND4_T1' }[step.kind];
+    if (pose.classname !== expected || ![pose.x, pose.y, pose.z, pose.terrain_min_y, pose.terrain_max_y].every(Number.isFinite)
+      || Math.hypot(pose.x - step.x, pose.z - step.z) > 0.35 || pose.terrain_min_y > pose.terrain_max_y) return project;
+    if (step.kind === 'frame' && pending.freeBuild && project.layout) {
+      const planned = project.layout.nodes.find(node => node.site.x === step.x && node.site.z === step.z);
+      const supportHeight = planned && expectedTileElevation(project.layout, planned);
+      if (Number.isFinite(supportHeight) && Math.abs(pose.y - supportHeight) > 0.12) return project;
+    }
+  }
   const materials = command.materials_used;
   const needsMaterialProof = pending.expectedMaterials?.length > 0;
   if (needsMaterialProof || materials?.length) {
@@ -94,18 +105,31 @@ export function recordConstructionReceipt(project, pending, command, now) {
   if (step.kind === 'headquarters') {
     if (count('headquarters')) return project;
   } else if (step.kind === 'frame') {
-    if (!count('headquarters') || count('frame') >= 4 || groups.frame?.some(entry => entry.x === step.x && entry.z === step.z)) return project;
+    if ((!count('headquarters') && !pending.freeBuild) || count('frame') >= 4 || groups.frame?.some(entry => entry.x === step.x && entry.z === step.z)) return project;
   } else if (step.kind === 'floor') {
     if (!groups.frame?.some(entry => entry.x === step.x && entry.z === step.z)
       || groups.floor?.some(entry => entry.x === step.x && entry.z === step.z)) return project;
   } else {
     return project;
   }
-  return { ...project, completed: [...project.completed, {
+  const next = { ...project, completed: [...project.completed, {
     kind: step.kind, x: step.x, z: step.z, id: command.id, slot: pending.slot, at: now, evidence: command.detail,
+    ...(pose && { nativePose: { ...pose } }),
     ...(materials?.length ? { materialsUsed: materials.map(({ classname, quantity, ground_quantity }) =>
       ({ classname, quantity, fromGround: ground_quantity })) } : {}),
   }] };
+  if (pending.freeBuild && ['frame', 'floor'].includes(step.kind)) {
+    const frame = next.completed.find(entry => entry.kind === 'frame');
+    const layout = project.layout ?? foundationLayout(frame, project.completed);
+    const nodes = layout.nodes.map(node => {
+      if (node.site.x !== step.x || node.site.z !== step.z) return node;
+      const measured = pose ? { elevation: pose.y, terrainRange: [pose.terrain_min_y, pose.terrain_max_y] } : {};
+      return step.kind === 'frame' ? { ...node, ...measured, state: 'placed', frameReceipt: command.id }
+        : { ...node, ...measured, state: 'completed', floorReceipt: command.id };
+    });
+    return { ...next, layout: { ...layout, nodes } };
+  }
+  return next;
 }
 
 function validConstructionMaterialUse(materials, requirements) {
@@ -149,12 +173,77 @@ export function constructionProgress(project) {
   return { headquarters, frames, floors };
 }
 
+export function settlementStage({ headquarters, frames, floors }, blueprint, freeBuild) {
+  if (!headquarters && !freeBuild) return blueprint ? 'headquarters' : 'blueprint';
+  if (freeBuild && floors < frames) return 'floors';
+  if (frames < 4) return freeBuild && !blueprint ? 'blueprint' : 'frames';
+  return floors < frames ? 'floors' : null;
+}
+
+function foundationLayout(first, completed) {
+  const supports = [[], ['tile-1'], ['tile-1'], ['tile-2', 'tile-3']];
+  const nodes = supports.map((parents, index) => {
+    const site = { x: first.x + (index % 2) * 4, y: 0, z: first.z + Math.floor(index / 2) * 4 };
+    const atSite = completed.filter(entry => entry.x === site.x && entry.z === site.z);
+    const frame = atSite.find(entry => entry.kind === 'frame');
+    const floor = atSite.find(entry => entry.kind === 'floor');
+    const measured = floor?.nativePose ?? frame?.nativePose;
+    return { id: `tile-${index + 1}`, site, supports: parents, state: floor ? 'completed' : frame ? 'placed' : 'planned',
+      ...(measured && { elevation: measured.y, terrainRange: [measured.terrain_min_y, measured.terrain_max_y] }),
+      ...(frame && { frameReceipt: frame.id }), ...(floor && { floorReceipt: floor.id }) };
+  });
+  return { version: 1, template: 'bs-found4-2x2', nodes };
+}
+
+function expectedTileElevation(layout, tile) {
+  const heights = tile.supports.map(id => layout.nodes.find(node => node.id === id)?.elevation);
+  if (heights.length && heights.every(Number.isFinite) && Math.max(...heights) - Math.min(...heights) <= 0.12) {
+    return heights[0];
+  }
+  return null;
+}
+
+export function settlementFoundationSite(headquarters, frames, home, attempt, layout) {
+  if (layout) {
+    const tile = layout.nodes.find(node => node.state === 'planned');
+    return tile ? { ...tile.site, y: expectedTileElevation(layout, tile) ?? tile.site.y } : null;
+  }
+  if (headquarters) return { x: headquarters.x + 6 + (frames.length % 2) * 4,
+    y: 0, z: headquarters.z + Math.floor(frames.length / 2) * 4 };
+  if (frames.length) return { x: frames[0].x + (frames.length % 2) * 4,
+    y: 0, z: frames[0].z + Math.floor(frames.length / 2) * 4 };
+  if (!home || attempt >= 24) return null;
+  const angle = (attempt % 8) * Math.PI / 4;
+  const radius = 4 + Math.floor(attempt / 8) * 8;
+  return { x: home.x + Math.cos(angle) * radius, y: 0, z: home.z + Math.sin(angle) * radius };
+}
+
+export function floorSupplyInventory(inventory, nearby, site, position, radius) {
+  if (!site || !(radius > 0)) return inventory;
+  return [...inventory, ...nearby.filter(item => item.kind === 'bs_supply'
+    && Math.hypot(item.supply_site_x - site.x, item.supply_site_z - site.z) <= 0.35
+    && Math.hypot(item.x - position.x, item.y - position.y, item.z - position.z) <= radius
+    && item.resource_quantity > 0).map(item => ({ classname: item.classname, quantity: item.resource_quantity, health: 1 }))];
+}
+
+export function planSiteSupply(bill, inventory, nearby, site, position, radius) {
+  const stock = floorSupplyInventory([], nearby, site, position, radius);
+  const deficits = materialDeficits(bill, [...inventory, ...stock]);
+  const needed = bill.filter(item => deficits[item.ClassName] > 0);
+  if (!site || !(radius > 0)) return { needed, haul: null };
+  const unstocked = materialDeficits(bill, stock);
+  const held = inventory.filter(item => item.health > 0 && item.quantity > 0 && Object.hasOwn(deficits, item.classname));
+  // A complete bill can still require a drop before equipping the work tool.
+  const haul = held.find(item => item.in_hands) ?? (needed.length ? held.find(item => unstocked[item.classname] > 0) : null);
+  return { needed, haul: haul ?? null };
+}
+
 export function nextSettlementMaterials(project, agents, costs) {
   const { headquarters, frames, floors } = constructionProgress(project);
   const active = agents.filter(agent => agent.live && Array.isArray(agent.inventory));
   const has = (agent, classname) => agent.inventory.some(item => item.classname === classname && item.health > 0);
-  const stage = !headquarters ? active.some(agent => has(agent, 'BSBB_Blueprint')) ? 'headquarters' : 'blueprint'
-    : frames.length < 4 ? 'frames' : floors.length < 4 ? 'floors' : null;
+  const stage = settlementStage({ headquarters, frames: frames.length, floors: floors.length },
+    active.some(agent => has(agent, 'BSBB_Blueprint')), project?.freeBuild);
   const requirements = costs[stage];
   if (!requirements?.length) return null;
   const tool = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer' }[stage];
@@ -177,10 +266,16 @@ export function reserveConstructionStep(project, request) {
     || ![request.step.x, request.step.z].every(Number.isFinite)) return project;
   const progress = constructionProgress(project);
   const sameSite = entry => entry.x === request.step.x && entry.z === request.step.z;
+  if (project.layout && request.step.kind === 'frame') {
+    const nodes = project.layout.nodes;
+    const tile = nodes.find(node => sameSite(node.site));
+    if (!tile || tile.state !== 'planned' || tile.supports.some(id =>
+      !nodes.some(node => node.id === id && node.state === 'completed'))) return project;
+  }
   if ((request.step.kind === 'headquarters' && progress.headquarters)
-    || (request.step.kind === 'frame' && (!progress.headquarters || progress.frames.length >= 4 || progress.frames.some(sameSite)))
+    || (request.step.kind === 'frame' && ((!progress.headquarters && !project.freeBuild) || progress.frames.length >= 4 || progress.frames.some(sameSite)))
     || (request.step.kind === 'floor' && (!progress.frames.some(sameSite) || progress.floors.some(sameSite)))) return project;
-  return { ...project, pendingPlacement: request };
+  return { ...project, pendingPlacement: { ...request, ...(project.freeBuild ? { freeBuild: true } : {}) } };
 }
 
 export function settleConstructionStep(project, command, now) {

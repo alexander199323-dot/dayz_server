@@ -5,15 +5,12 @@ class CfgPatches
 		units[] = {};
 		weapons[] = {};
 		requiredVersion = 0.1;
-		// Bewusst nur Vanilla-Abhaengigkeiten: die eAI-Klassen werden erst zur
-		// Script-Compile-Zeit gebraucht (Module kompilieren in der Reihenfolge
-		// 1_Core -> ... -> 4_World -> 5_Mission ueber ALLE geladenen Mods, d.h.
-		// Expansion-4_World ist fertig, bevor unser 5_Mission-Modul kompiliert).
-		// Voraussetzung: Server laeuft mit -mod=@CF;@DayZ-Expansion-Core;@DayZ-Expansion-AI
+		// CF must load before the versioned item storage overrides in 4_World.
 		requiredAddons[] =
 		{
 			"DZ_Data",
-			"DZ_Scripts"
+			"DZ_Scripts",
+			"JM_CF_Scripts"
 		};
 	};
 };
@@ -27,6 +24,7 @@ class CfgMods
 		credits = "isualc AI";
 		author = "isualc AI";
 		version = "0.1.0";
+		storageVersion = 1;
 		extra = 0;
 		type = "mod";
 

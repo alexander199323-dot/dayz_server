@@ -71,12 +71,17 @@ class IsuBridge
 	private string m_CmdId;
 	private string m_CmdAction;
 	private bool m_SgcPreciseMove;
+#ifdef BS_BaseBuilding
+	private bool m_SgcFloorWalk;
+	private BSBB_Base m_SgcWalkFloor;
+#endif
 	private string m_SgcHandoffTargetSlot;
 	private float m_SgcHandoffDeadline;
 	private string m_CmdStatus;
 	private string m_CmdDetail;
 	private string m_SgcBuildReceiptId;
 	private ref array<ref IsuBuildMaterialUse> m_SgcBuildMaterialsUsed;
+	private ref IsuBuildPose m_SgcBuildPose;
 	private vector m_MoveTarget;
 	private float m_CmdStartTime;
 	private bool m_SgcPlacementAttempted;
@@ -605,7 +610,12 @@ class IsuBridge
 		m_CmdAction = cmd.action;
 		m_SgcBuildReceiptId = "";
 		m_SgcBuildMaterialsUsed = null;
+		m_SgcBuildPose = null;
 		m_SgcPreciseMove = false;
+#ifdef BS_BaseBuilding
+		m_SgcFloorWalk = false;
+		m_SgcWalkFloor = null;
+#endif
 		m_SgcHandoffTargetSlot = "";
 		m_CmdDetail = "";
 		ReleaseClaim();
@@ -871,6 +881,12 @@ class IsuBridge
 			case "sgc_finish_bs_floor":
 				SgcFinishBsFloor(cmd);
 				break;
+			case "sgc_stage_bs_floor_supply":
+				SgcStageBsSupply(cmd, true);
+				break;
+			case "sgc_stage_bs_foundation_supply":
+				SgcStageBsSupply(cmd, false);
+				break;
 			case "sgc_raid_bs_entry":
 				SgcRaidBsEntry(cmd);
 				break;
@@ -1134,6 +1150,13 @@ class IsuBridge
 		if (!NpcReadyOnFoot())
 			return;
 
+#ifdef BS_BaseBuilding
+		if (cmd.text == "sgc_walk_bs_floor")
+		{
+			SgcWalkBsFloor(cmd);
+			return;
+		}
+#endif
 		vector target;
 		if (cmd.text == "sgc_handoff_approach")
 		{
@@ -1147,10 +1170,12 @@ class IsuBridge
 		}
 		target = ResolvePos(cmd);
 		bool precise = cmd.text == "sgc_timber_approach" && (SgcWorldSlot() || m_Id == "viktor" || m_Id == "hanna");
+		if (cmd.text == "sgc_floor_supply_approach" && SgcWorldSlot())
+			precise = true;
 		if (precise && Dist2D(m_Npc.GetPosition(), target) > 20.0)
 		{
 			m_CmdStatus = "failed";
-			m_CmdDetail = "Timber approaches require a nearby destination";
+			m_CmdDetail = "Precise approaches require a nearby destination";
 			return;
 		}
 		if (precise || (cmd.y <= 0 && cmd.id.IndexOf("sgc-world-") == 0 && SgcPersistenceName() != ""))
@@ -6428,12 +6453,12 @@ class IsuBridge
 		}
 		SgcBsPlacementIdentity.s_Pilot = m_Npc;
 		SgcBsPlacementIdentity.s_Owner = owner;
-		SgcFinishBsFloorOwned(site);
+		SgcFinishBsFloorOwned(site, cmd.target == "clan_supply");
 		SgcBsPlacementIdentity.s_Pilot = null;
 		SgcBsPlacementIdentity.s_Owner = "";
 	}
 
-	private void SgcFinishBsFloorOwned(vector site)
+	private void SgcFinishBsFloorOwned(vector site, bool clanSupply)
 	{
 		array<Object> objects = new array<Object>();
 		array<CargoBase> cargos = new array<CargoBase>();
@@ -6442,10 +6467,11 @@ class IsuBridge
 		foreach (Object object : objects)
 		{
 			BSBB_Base piece = BSBB_Base.Cast(object);
-			if (!piece || Dist2D(piece.GetPosition(), site) > 0.35 || !territory || !territory.IsMember(m_Npc, piece.GetPosition()))
+			if (!piece || Dist2D(piece.GetPosition(), site) > 0.35 || !SgcCanUseBsPiece(piece, territory, true))
 				continue;
 			if (piece.GetType() == "BSBB_FOUND4_T1")
 			{
+				SgcNoteBsBuildPose(piece);
 				m_CmdStatus = "done";
 				m_CmdDetail = "Owned floor is finished";
 				return;
@@ -6459,14 +6485,45 @@ class IsuBridge
 				ItemBase hammer = ItemBase.Cast(entity);
 				if (!hammer || hammer.GetType() != "Hammer" || hammer.IsRuined())
 					continue;
-				if (SgcHoldBsItem(hammer) && BSBB_Jobs.Upgrade(m_Npc, piece, hammer, "BSBB_FOUND4_T1"))
+				if (!SgcHoldBsItem(hammer))
+					break;
+				array<ref BSBB_CostItem> bill = BSBB_Materials.CostOf("BSBB_FOUND4_T1");
+				array<ItemBase> materialSources = new array<ItemBase>();
+				array<ItemBase> groundSources = new array<ItemBase>();
+				array<ref IsuBuildMaterialUse> materialUse = new array<ref IsuBuildMaterialUse>();
+				if (clanSupply)
+				{
+					SgcBsSupplyScope.Actor = m_Npc;
+					SgcBsSupplyScope.Owner = m_Npc.SgcTerritoryOwnerID();
+					SgcBsSupplyScope.Site = site;
+				}
+				bool observed = SgcObserveBsCost(bill, materialSources, groundSources, materialUse);
+				bool funded = observed && SgcBsSupplyCovers(bill, materialSources, site, clanSupply);
+				bool upgraded = funded && BSBB_Jobs.Upgrade(m_Npc, piece, hammer, "BSBB_FOUND4_T1");
+				SgcBsSupplyScope.Actor = null;
+				SgcBsSupplyScope.Owner = "";
+				if (!observed)
+				{
+					m_CmdDetail = "Native floor upgrade requires a configured material bill";
+					return;
+				}
+				if (!funded)
+				{
+					m_CmdDetail = "Native floor bill needs authorized clan supplies in range";
+					return;
+				}
+				if (upgraded)
 				{
 					array<Object> replacements = new array<Object>();
 					GetGame().GetObjectsAtPosition3D(site, 3.0, replacements, cargos);
 					foreach (Object replacement : replacements)
 					{
-						if (replacement && replacement.GetType() == "BSBB_FOUND4_T1" && Dist2D(replacement.GetPosition(), site) <= 0.35)
+						BSBB_Base floor = BSBB_Base.Cast(replacement);
+						if (floor && floor.GetType() == "BSBB_FOUND4_T1" && Dist2D(floor.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(floor, territory, true))
 						{
+							if (!SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
+								return;
+							SgcNoteBsBuildPose(floor);
 							m_CmdStatus = "done";
 							m_CmdDetail = "Native BS floor upgrade completed";
 							return;
@@ -6481,6 +6538,311 @@ class IsuBridge
 			return;
 		}
 		m_CmdDetail = "No owned foundation at the planned floor site";
+	}
+
+	private bool SgcCanStageBsSupply(vector site, BSBB_Territory territory, bool floor, string mode)
+	{
+		if (floor)
+		{
+			array<Object> objects = new array<Object>();
+			array<CargoBase> cargos = new array<CargoBase>();
+			GetGame().GetObjectsAtPosition3D(site, 3.0, objects, cargos);
+			foreach (Object object : objects)
+			{
+				BSBB_Base frame = BSBB_Base.Cast(object);
+				if (frame && frame.GetType() == "BSBB_FOUND4_FR" && frame.BSBB_Owner() == m_Npc.SgcTerritoryOwnerID() && Dist2D(frame.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(frame, territory, true))
+					return true;
+			}
+			m_CmdDetail = "No matching clan-owned frame for the supply drop";
+			return false;
+		}
+		if (!territory.CanBuild(m_Npc, site) || (mode != "outdoor" && mode != "snap"))
+		{
+			m_CmdDetail = "Foundation supply staging requires a permitted native site";
+			return false;
+		}
+		BSBB_PlaceRequest request = new BSBB_PlaceRequest();
+		request.m_Holo = "BSBB_FOUND4_HOLO";
+		request.m_Mode = BSBB_PlaceRequest.MODE_FREE;
+		request.m_Pos = site;
+		request.m_Yaw = 0;
+		return SgcConfigureBsFoundation(request, mode, 0, territory, true);
+	}
+
+	private void SgcStageBsSupply(IsuCommand cmd, bool floor)
+	{
+		if (!NpcReadyOnFoot())
+			return;
+		m_CmdStatus = "failed";
+		vector site = ResolvePos(cmd);
+		vector position = m_Npc.GetPosition();
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		BSBB_Territory territory = BSBB_Territory.Get();
+		if (!FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || Dist2D(position, site) > 3.0 || !SgcBsOutsideAllowed(territory, site))
+		{
+			m_CmdDetail = "BS supplies require an eligible clan builder near the site";
+			return;
+		}
+		SgcBsPlacementIdentity.s_Pilot = m_Npc;
+		SgcBsPlacementIdentity.s_Owner = owner;
+		bool approved = SgcCanStageBsSupply(site, territory, floor, cmd.target);
+		SgcBsPlacementIdentity.s_Pilot = null;
+		SgcBsPlacementIdentity.s_Owner = "";
+		if (!approved)
+			return;
+		string pieceType = "BSBB_FOUND4_FR";
+		if (floor)
+			pieceType = "BSBB_FOUND4_T1";
+		array<ref BSBB_CostItem> bill = BSBB_Materials.CostOf(pieceType);
+		bool requiredMaterial = false;
+		if (bill)
+		{
+			foreach (BSBB_CostItem cost : bill)
+			{
+				if (cost.cls == cmd.text)
+					requiredMaterial = true;
+			}
+		}
+		if (!requiredMaterial)
+		{
+			m_CmdDetail = "Item is outside the native construction bill";
+			return;
+		}
+		array<EntityAI> inventory = new array<EntityAI>();
+		m_Npc.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, inventory);
+		foreach (EntityAI entity : inventory)
+		{
+			ItemBase carried = ItemBase.Cast(entity);
+			if (!carried || carried.GetType() != cmd.text || carried.IsRuined() || carried.IsPendingDeletion())
+				continue;
+			int quantity = BSBB_Materials.Units(carried);
+			m_Npc.m_eAI_LastDroppedItem = null;
+			if (quantity <= 0 || !m_Npc.eAI_DropItemImpl(carried))
+				break;
+			ItemBase dropped = m_Npc.m_eAI_LastDroppedItem;
+			bool stillHeld = carried && !carried.IsPendingDeletion() && carried.GetHierarchyRootPlayer() == m_Npc;
+			if (stillHeld || !dropped || dropped.GetHierarchyParent() || dropped.GetType() != cmd.text || BSBB_Materials.Units(dropped) != quantity || vector.Distance(dropped.GetPosition(), position) > 2.0)
+			{
+				m_CmdDetail = "Supply drop outcome unconfirmed";
+				return;
+			}
+			dropped.m_SgcBsSupplyOwner = owner;
+			dropped.m_SgcBsSupplySite = site;
+			dropped.SetLifetime(14400);
+			m_CmdStatus = "done";
+			m_CmdDetail = "Staged native " + cmd.text + " for the clan construction site";
+			return;
+		}
+		m_CmdDetail = "No usable held stack was dropped at the clan site";
+	}
+
+	private bool SgcBsSupplyCovers(array<ref BSBB_CostItem> bill, array<ItemBase> sources, vector site, bool strict)
+	{
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		// Check the same source order the native consumer uses before committing.
+		foreach (BSBB_CostItem cost : bill)
+		{
+			int remaining = cost.amount;
+			foreach (ItemBase source : sources)
+			{
+				if (remaining <= 0)
+					break;
+				if (!source || source.IsPendingDeletion() || !source.IsKindOf(cost.cls))
+					continue;
+				bool carried = source.GetHierarchyRootPlayer() == m_Npc;
+				if (!carried && (strict || source.m_SgcBsSupplyOwner != "") && !source.SgcBsSupplyFor(owner, site))
+					return false;
+				remaining -= BSBB_Materials.Units(source);
+			}
+			if (remaining > 0)
+				return false;
+		}
+		return true;
+	}
+
+	private bool SgcBsOutsideAllowed(BSBB_Territory territory, vector site)
+	{
+		BSBB_ConfigData settings = BSBB_Config.Get();
+		if (!SgcWorldSlot() || m_Npc.SgcTerritoryOwnerID().IndexOf("sgc:sgc-squad-") != 0 || !BSBB_TerritoryBS.Cast(territory))
+			return false;
+		if (!settings || !settings.FreeBuild || !settings.FreeBuild.Enabled || !settings.Placement || !settings.Placement.WorldCollision || !territory.BuildsOutside(m_Npc) || m_Npc.Expansion_IsInSafeZone())
+			return false;
+		ExpansionTerritoryModule expansion;
+		CF_Modules<ExpansionTerritoryModule>.Get(expansion);
+		if (!expansion)
+			return false;
+		return !expansion.IsInTerritoryOrPerimeter(site, GetExpansionSettings().GetTerritory().TerritorySize, GetExpansionSettings().GetTerritory().TerritoryPerimeterSize);
+	}
+
+	private bool SgcObserveBsCost(array<ref BSBB_CostItem> bill, array<ItemBase> sources, array<ItemBase> ground, array<ref IsuBuildMaterialUse> observed)
+	{
+		BSBB_ConfigData settings = BSBB_Config.Get();
+		if (!settings || !settings.Pieces || !bill || bill.Count() == 0)
+			return false;
+		BSBB_Materials.Sources(m_Npc, settings.Pieces.MaterialsRadius, sources);
+		foreach (ItemBase item : sources)
+		{
+			if (item && !item.GetHierarchyParent())
+				ground.Insert(item);
+		}
+		foreach (BSBB_CostItem cost : bill)
+		{
+			IsuBuildMaterialUse before = new IsuBuildMaterialUse();
+			before.classname = cost.cls;
+			before.quantity = BSBB_Materials.Count(sources, cost.cls);
+			before.ground_quantity = BSBB_Materials.Count(ground, cost.cls);
+			observed.Insert(before);
+		}
+		return true;
+	}
+
+	private bool SgcVerifyBsCost(array<ref BSBB_CostItem> bill, array<ItemBase> sources, array<ItemBase> ground, array<ref IsuBuildMaterialUse> observed)
+	{
+		for (int i = 0; i < bill.Count(); i++)
+		{
+			BSBB_CostItem cost = bill[i];
+			IsuBuildMaterialUse used = observed[i];
+			used.quantity -= BSBB_Materials.Count(sources, cost.cls);
+			used.ground_quantity -= BSBB_Materials.Count(ground, cost.cls);
+			if (used.quantity != cost.amount || used.ground_quantity < 0 || used.ground_quantity > used.quantity)
+			{
+				m_CmdDetail = "Native BS outcome unconfirmed: material delta for " + cost.cls;
+				return false;
+			}
+		}
+		m_SgcBuildReceiptId = m_CmdId;
+		m_SgcBuildMaterialsUsed = observed;
+		return true;
+	}
+
+	private bool SgcCanUseBsPiece(BSBB_Base piece, BSBB_Territory territory, bool upgrade)
+	{
+		if (!piece || piece.IsPendingDeletion() || piece.IsDamageDestroyed() || !territory)
+			return false;
+		vector pos = piece.GetPosition();
+		if (upgrade && !territory.CanUpgrade(m_Npc, pos))
+			return false;
+		if (!upgrade && !territory.CanBuild(m_Npc, pos))
+			return false;
+		string owner = piece.BSBB_Owner();
+		if (owner != "" && owner != m_Npc.SgcTerritoryOwnerID())
+			return false;
+		if (territory.IsMember(m_Npc, pos))
+			return true;
+		return owner != "" && SgcBsOutsideAllowed(territory, pos);
+	}
+
+	private void SgcNoteBsBuildPose(BSBB_Base piece)
+	{
+		vector pos = piece.GetPosition();
+		vector angles = piece.GetOrientation();
+		float terrainMin;
+		float terrainMax;
+		BSBB_Placement.TerrainLow(BSBB_Catalog.Info(piece), pos, angles[0], terrainMin, terrainMax);
+		m_SgcBuildPose = new IsuBuildPose();
+		m_SgcBuildPose.classname = piece.GetType();
+		m_SgcBuildPose.x = pos[0];
+		m_SgcBuildPose.y = pos[1];
+		m_SgcBuildPose.z = pos[2];
+		m_SgcBuildPose.terrain_min_y = terrainMin;
+		m_SgcBuildPose.terrain_max_y = terrainMax;
+	}
+
+	private BSBB_Base SgcBsFloorSurface(vector near, out vector contact)
+	{
+		Object touched;
+		vector normal;
+		float fraction;
+		PhxInteractionLayers layers = PhxInteractionLayers.ROADWAY | PhxInteractionLayers.BUILDING;
+		if (DayZPhysics.RayCastBullet(near + "0 1.2 0", near - "0 0.75 0", layers, m_Npc, touched, contact, normal, fraction) && normal[1] >= 0.8)
+		{
+			BSBB_Base hitFloor = BSBB_Base.Cast(touched);
+			if (SgcOwnedBsDeck(hitFloor))
+				return hitFloor;
+		}
+
+		// Roadway proxies may expose a foot surface without returning the piece as the ray hit.
+		float road = GetGame().SurfaceRoadY3D(near[0], near[1] + 0.85, near[2], RoadSurfaceDetection.UNDER);
+		float ground = GetGame().SurfaceY(near[0], near[2]);
+		if (road <= ground + 0.04 || Math.AbsFloat(road - near[1]) > 0.8)
+			return null;
+		contact = Vector(near[0], road, near[2]);
+		array<Object> nearby = new array<Object>();
+		array<CargoBase> cargos = new array<CargoBase>();
+		GetGame().GetObjectsAtPosition3D(contact, 3.3, nearby, cargos);
+		BSBB_Base matchedFloor;
+		foreach (Object item : nearby)
+		{
+			BSBB_Base floor = BSBB_Base.Cast(item);
+			if (!SgcOwnedBsDeck(floor))
+				continue;
+			vector modelPoint = floor.WorldToModel(contact);
+			vector bounds[2];
+			if (!floor.GetCollisionBox(bounds) || Math.AbsFloat(modelPoint[1]) > 0.45)
+				continue;
+			vector minimum = bounds[0];
+			vector maximum = bounds[1];
+			if (modelPoint[0] < minimum[0] || modelPoint[0] > maximum[0] || modelPoint[2] < minimum[2] || modelPoint[2] > maximum[2])
+				continue;
+			if (matchedFloor)
+				return null;
+			matchedFloor = floor;
+		}
+		return matchedFloor;
+	}
+
+	private bool SgcOwnedBsDeck(BSBB_Base floor)
+	{
+		return floor && floor.GetType() == "BSBB_FOUND4_T1" && !floor.IsPendingDeletion() && !floor.IsDamageDestroyed() && floor.BSBB_Owner() == m_Npc.SgcTerritoryOwnerID();
+	}
+
+	private void SgcWalkBsFloor(IsuCommand cmd)
+	{
+		m_CmdStatus = "failed";
+		vector target = ResolvePos(cmd);
+		if (!SgcWorldSlot() || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(target, m_Npc.GetPosition()) > 8.0)
+		{
+			m_CmdDetail = "Floor walking needs a nearby clan survivor outside combat";
+			return;
+		}
+		vector deck;
+		BSBB_Base floor = SgcBsFloorSurface(target, deck);
+		if (!floor || !StartWalk(deck))
+		{
+			float ground = GetGame().SurfaceY(target[0], target[2]);
+			float road = GetGame().SurfaceRoadY3D(target[0], target[1] + 0.85, target[2], RoadSurfaceDetection.UNDER);
+			m_CmdDetail = "No owned floor surface at " + target + "; roadway=" + road + ", terrain=" + ground;
+			return;
+		}
+		m_SgcFloorWalk = true;
+		m_SgcWalkFloor = floor;
+		m_SgcPreciseMove = true;
+		m_CmdStatus = "running";
+	}
+
+	private void SgcCheckFloorWalk(float now, float distance)
+	{
+		if (m_SgcWalkFloor && !m_Npc.m_eAI_IsFightingFSM && now - m_CmdStartTime <= 22.0)
+		{
+			if (distance < 0.8)
+			{
+				vector feet = m_Npc.GetPosition();
+				vector contact;
+				if (SgcBsFloorSurface(feet, contact) == m_SgcWalkFloor && Math.AbsFloat(contact[1] - feet[1]) <= 0.25)
+				{
+					m_CmdStatus = "done";
+					m_CmdDetail = "Walked onto verified native clan floor";
+					RestoreSpeed();
+				}
+			}
+			return;
+		}
+		eAIGroup group = m_Npc.GetGroup();
+		if (group)
+			group.ClearWaypoints();
+		m_CmdStatus = "failed";
+		m_CmdDetail = "Floor surface or safe path was not reached";
+		RestoreSpeed();
 	}
 
 	private void SgcPlaceBsPiece(IsuCommand cmd, bool headquarters)
@@ -6511,7 +6873,10 @@ class IsuBridge
 
 		BSBB_Territory territory = BSBB_Territory.Get();
 		bool nativeBs = BSBB_TerritoryBS.Cast(territory) != null;
-		if (clanBuilder && !headquarters && (!nativeBs || !territory.IsMember(m_Npc, site)))
+		if (!territory)
+			return;
+		bool freeFoundation = !headquarters && SgcBsOutsideAllowed(territory, site) && territory.CanBuild(m_Npc, site);
+		if (clanBuilder && !headquarters && (!nativeBs || (!freeFoundation && !territory.IsMember(m_Npc, site))))
 		{
 			m_CmdDetail = "Clan foundations require the group's own native BS territory";
 			return;
@@ -6541,12 +6906,12 @@ class IsuBridge
 				return;
 			}
 		}
-		if (!ownsExpansionSite && !approvedHqSite && !territory.IsMember(m_Npc, site))
+		if (!freeFoundation && !ownsExpansionSite && !approvedHqSite && !territory.IsMember(m_Npc, site))
 		{
 			m_CmdDetail = "BS placement requires the designated HQ site or Viktor's own territory";
 			return;
 		}
-		if (!headquarters && !territory.IsMember(m_Npc, site))
+		if (!headquarters && !freeFoundation && !territory.IsMember(m_Npc, site))
 		{
 			m_CmdDetail = "Build a native BS headquarters before laying the foundation";
 			return;
@@ -6566,7 +6931,7 @@ class IsuBridge
 		{
 			if (!nearby || Dist2D(site, nearby.GetPosition()) > 0.65)
 				continue;
-			if ((nearby.GetType() == expected || (!headquarters && nearby.GetType() == "BSBB_FOUND4_T1")) && territory.IsMember(m_Npc, nearby.GetPosition()))
+			if ((nearby.GetType() == expected || (!headquarters && nearby.GetType() == "BSBB_FOUND4_T1")) && SgcCanUseBsPiece(BSBB_Base.Cast(nearby), territory, false))
 			{
 				m_CmdStatus = "done";
 				m_CmdDetail = "Already placed native " + nearby.GetType();
@@ -6600,7 +6965,7 @@ class IsuBridge
 		request.m_Mode = BSBB_PlaceRequest.MODE_FREE;
 		request.m_Pos = site;
 		request.m_Yaw = 0;
-		if (!headquarters && !SgcConfigureBsFoundation(request, cmd.text, cmd.y, territory))
+		if (!headquarters && !SgcConfigureBsFoundation(request, cmd.text, cmd.y, territory, freeFoundation))
 			return;
 		if (!BSBB_Construction.WaitPlace(m_Npc))
 		{
@@ -6611,68 +6976,62 @@ class IsuBridge
 		array<ItemBase> materialSources;
 		array<ItemBase> groundSources;
 		array<ref IsuBuildMaterialUse> materialUse;
+		bool strict = freeFoundation && cmd.target == "clan_supply";
 		if (clanBuilder)
 		{
-			BSBB_ConfigData materialConfig = BSBB_Config.Get();
 			bill = BSBB_Materials.CostOf(expected);
-			if (!materialConfig || !materialConfig.Pieces || !bill || bill.Count() == 0)
-			{
-				m_CmdDetail = "Native clan placement requires a configured material bill";
-				return;
-			}
 			materialSources = new array<ItemBase>();
 			groundSources = new array<ItemBase>();
 			materialUse = new array<ref IsuBuildMaterialUse>();
-			BSBB_Materials.Sources(m_Npc, materialConfig.Pieces.MaterialsRadius, materialSources);
-			foreach (ItemBase source : materialSources)
+			if (strict)
 			{
-				if (source && !source.GetHierarchyParent())
-					groundSources.Insert(source);
+				SgcBsSupplyScope.Actor = m_Npc;
+				SgcBsSupplyScope.Owner = owner;
+				SgcBsSupplyScope.Site = site;
 			}
-			foreach (BSBB_CostItem material : bill)
+			bool observed = SgcObserveBsCost(bill, materialSources, groundSources, materialUse);
+			bool funded = observed && SgcBsSupplyCovers(bill, materialSources, site, strict);
+			if (!funded)
 			{
-				IsuBuildMaterialUse observed = new IsuBuildMaterialUse();
-				observed.classname = material.cls;
-				observed.quantity = BSBB_Materials.Count(materialSources, material.cls);
-				observed.ground_quantity = BSBB_Materials.Count(groundSources, material.cls);
-				materialUse.Insert(observed);
+				SgcBsSupplyScope.Actor = null;
+				SgcBsSupplyScope.Owner = "";
+				m_CmdDetail = "Native placement bill has insufficient eligible material";
+				return;
 			}
 		}
 		string reason;
 		BSBB_Base foundation = BSBB_Construction.PlaceServer(m_Npc, blueprint, request, reason, false);
+		SgcBsSupplyScope.Actor = null;
+		SgcBsSupplyScope.Owner = "";
 		if (!foundation)
 		{
 			m_CmdDetail = "BS placement rejected: " + reason;
 			return;
 		}
 
+		if (foundation.GetType() != expected)
+		{
+			m_CmdDetail = "Native BS placement outcome unconfirmed: unexpected class " + foundation.GetType();
+			return;
+		}
+		if (freeFoundation && (!foundation.SgcBindNewBsPieceOwner(owner) || !SgcCanUseBsPiece(foundation, territory, false)))
+		{
+			m_CmdDetail = "Native BS placement outcome unconfirmed: clan ownership or current permission";
+			return;
+		}
 		if (Dist2D(foundation.GetPosition(), site) > 0.3)
 		{
 			m_CmdDetail = "BS reported a position outside the planned grid: " + foundation.GetPosition();
 			return;
 		}
-		if (clanBuilder)
-		{
-			for (int materialIndex = 0; materialIndex < bill.Count(); materialIndex++)
-			{
-				BSBB_CostItem cost = bill[materialIndex];
-				IsuBuildMaterialUse used = materialUse[materialIndex];
-				used.quantity -= BSBB_Materials.Count(materialSources, cost.cls);
-				used.ground_quantity -= BSBB_Materials.Count(groundSources, cost.cls);
-				if (used.quantity != cost.amount || used.ground_quantity < 0 || used.ground_quantity > used.quantity)
-				{
-					m_CmdDetail = "Native BS placement outcome unconfirmed: material delta for " + cost.cls;
-					return;
-				}
-			}
-			m_SgcBuildReceiptId = m_CmdId;
-			m_SgcBuildMaterialsUsed = materialUse;
-		}
+		if (clanBuilder && !SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
+			return;
+		SgcNoteBsBuildPose(foundation);
 		m_CmdStatus = "done";
 		m_CmdDetail = "Placed native " + foundation.GetType() + " at " + foundation.GetPosition();
 	}
 
-	private bool SgcConfigureBsFoundation(BSBB_PlaceRequest request, string mode, float expectedFloor, BSBB_Territory territory)
+	private bool SgcConfigureBsFoundation(BSBB_PlaceRequest request, string mode, float expectedFloor, BSBB_Territory territory, bool freeFoundation)
 	{
 		BSBB_ConfigData settings = BSBB_Config.Get();
 		if (!settings || !settings.Placement || !settings.Placement.WorldCollision)
@@ -6724,7 +7083,7 @@ class IsuBridge
 				continue;
 
 			vector position = object.GetPosition();
-			if (!territory.IsMember(m_Npc, position))
+			if (!SgcCanUseBsPiece(BSBB_Base.Cast(object), territory, false))
 			{
 				m_CmdDetail = "A neighboring foundation is outside the builder's territory";
 				return false;
@@ -6780,6 +7139,14 @@ class IsuBridge
 				return false;
 			}
 		}
+		else if (freeFoundation)
+		{
+			if (BSBB_Placement.WaterLow(info, site, request.m_Yaw))
+			{
+				m_CmdDetail = "The foundation footprint is over water";
+				return false;
+			}
+		}
 		else if (Math.AbsFloat(baseHeight - ground) > 0.35)
 		{
 			m_CmdDetail = "The selected outdoor site is uneven or has raised geometry; choose a clearer area";
@@ -6787,6 +7154,8 @@ class IsuBridge
 		}
 
 		float raisedHeight = baseHeight + 0.15;
+		if (freeFoundation && mode != "indoor" && minHeight <= maxHeight)
+			raisedHeight = Math.Clamp(raisedHeight, minHeight, maxHeight);
 		if (raisedHeight < minHeight || raisedHeight > maxHeight)
 		{
 			m_CmdDetail = "The selected site cannot support a foundation above its measured surface";
@@ -8458,6 +8827,14 @@ class IsuBridge
 
 		float now = GetGame().GetTickTime();
 		float dist = Dist2D(m_Npc.GetPosition(), m_MoveTarget);
+#ifdef BS_BaseBuilding
+		// A deck receipt requires physical support. Skip generic stuck recovery here.
+		if (m_SgcFloorWalk)
+		{
+			SgcCheckFloorWalk(now, dist);
+			return;
+		}
+#endif
 
 		// pickup/fetch: Ankunft bei 1,4 m (2D), damit die anschliessende 3D-
 		// Reichweitenpruefung (2 m, DoTakePickupItem) Hang/Tisch noch schafft;
@@ -8648,6 +9025,7 @@ class IsuBridge
 		state.command.detail = m_CmdDetail;
 		if (m_SgcBuildReceiptId != "" && m_SgcBuildReceiptId == m_CmdId)
 			state.command.materials_used = m_SgcBuildMaterialsUsed;
+		state.command.build_pose = m_SgcBuildPose;
 		if (m_CmdStatus == "running" && m_Npc)
 			state.command.dist_to_target = Dist2D(m_Npc.GetPosition(), m_MoveTarget);
 
@@ -9061,6 +9439,17 @@ class IsuBridge
 			}
 			else if (kind == "item")
 			{
+#ifdef BS_BaseBuilding
+				if (item.m_SgcBsSupplyOwner != "")
+				{
+					if (item.m_SgcBsSupplyOwner != m_Npc.SgcTerritoryOwnerID() || item.IsRuined() || item.IsPendingDeletion())
+						continue;
+					info.kind = "bs_supply";
+					info.resource_quantity = BSBB_Materials.Units(item);
+					info.supply_site_x = item.m_SgcBsSupplySite[0];
+					info.supply_site_z = item.m_SgcBsSupplySite[2];
+				}
+#endif
 				info.item_kind = GroundItemKind(item);
 				info.cargo = CountContents(item);
 				if (PileOfWoodenPlanks.Cast(item))
@@ -9282,6 +9671,10 @@ class IsuBridge
 			ItemBase item = ItemBase.Cast(obj);
 			if (!item || item.GetHierarchyParent())
 				continue;
+#ifdef BS_BaseBuilding
+			if (item.m_SgcBsSupplyOwner != "")
+				continue;
+#endif
 			// Beansprucht ein anderer Bot dieses Item schon, nicht hinlaufen
 			// (verhindert das Tanzen mehrerer Bots um dieselbe Beute)
 			if (IsClaimedByOther(item))

@@ -97,9 +97,20 @@ class IsuBuildMaterialUse
 	int ground_quantity;
 }
 
+class IsuBuildPose
+{
+	string classname;
+	float x;
+	float y;
+	float z;
+	float terrain_min_y;
+	float terrain_max_y;
+}
+
 class IsuCommandStatus
 {
 	ref array<ref IsuBuildMaterialUse> materials_used;
+	ref IsuBuildPose build_pose;
 	string id;
 	string action;
 	string status;          // "idle" | "running" | "done" | "failed"
@@ -130,6 +141,8 @@ class IsuEntityInfo
 	float y;
 	float z;
 	float distance;
+	float supply_site_x;
+	float supply_site_z;
 	int cargo;          // Anzahl Items IM Objekt (Rucksack, Kleidung, Leiche...)
 	float resource_quantity; // Available stock on a nearby natural resource source
 	string item_kind;   // nur bei kind=="item": firearm | ammo | attachment |

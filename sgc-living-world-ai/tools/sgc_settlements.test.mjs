@@ -4,7 +4,75 @@ import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker,
   nextSettlementMaterials, planClanHandoff, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settlementOverview, settleConstructionStep, settleHandoffApproach,
-  verifyMaterialHandoff } from './sgc_settlements.mjs';
+  floorSupplyInventory, planSiteSupply, settlementFoundationSite, settlementStage, verifyMaterialHandoff } from './sgc_settlements.mjs';
+
+test('a complete frame bill still stages carried planks to free the blueprint hand', () => {
+  const site = { x: 10, z: 20 };
+  const stand = { x: 12, y: 1, z: 20 };
+  const bill = [{ ClassName: 'WoodenPlank', Amount: 3 }, { ClassName: 'Nail', Amount: 6 }];
+  const planks = { classname: 'WoodenPlank', quantity: 3, health: 50, in_hands: 1 };
+  const nails = { kind: 'bs_supply', classname: 'Nail', resource_quantity: 6,
+    supply_site_x: 10, supply_site_z: 20, ...stand };
+  assert.deepEqual(planSiteSupply(bill, [planks], [nails], site, stand, 2.5), { needed: [], haul: planks });
+  assert.deepEqual(planSiteSupply(bill, [{ ...planks, in_hands: 0 }], [nails], site, stand, 2.5), { needed: [], haul: null });
+  assert.deepEqual(planSiteSupply(bill, [planks], [{ ...nails, kind: 'item' }], site, stand, 2.5),
+    { needed: [bill[1]], haul: planks });
+});
+
+test('floor supply estimates count only tagged material at the planned tile and within native pickup reach', () => {
+  const site = { x: 10, z: 20 };
+  const stand = { x: 12, y: 1, z: 20 };
+  const carried = { classname: 'WoodenLog', quantity: 1, health: 50 };
+  const item = { kind: 'bs_supply', classname: 'WoodenLog', resource_quantity: 2,
+    supply_site_x: 10, supply_site_z: 20, x: 12.2, y: 1, z: 20 };
+  assert.deepEqual(floorSupplyInventory([carried], [item, { ...item, kind: 'item' },
+    { ...item, supply_site_x: 14 }, { ...item, y: 4 }, { ...item, x: 15 },
+    { ...item, resource_quantity: 0 }], site, stand, 2.5),
+  [carried, { classname: 'WoodenLog', quantity: 2, health: 1 }]);
+});
+
+test('outside-territory settlement places and finishes a first floor before selecting a snapped extension', () => {
+  const project = { members: ['one'], completed: [] };
+  const home = { x: 100, z: 200 };
+  const site = settlementFoundationSite(null, [], home, 0);
+  assert.deepEqual(site, { x: 104, y: 0, z: 200 });
+  assert.equal(settlementFoundationSite(null, [], home, 24), null);
+  const request = { id: 'frame', slot: 'one', step: { ...site, kind: 'frame' },
+    expectedMaterials: [{ ClassName: 'Nail', Amount: 2 }] };
+  assert.equal(reserveConstructionStep(project, request), project);
+  const free = { ...project, freeBuild: true };
+  assert.equal(settlementStage({ headquarters: null, frames: 0, floors: 0 }, false, true), 'blueprint');
+  assert.equal(settlementStage({ headquarters: null, frames: 0, floors: 0 }, true, true), 'frames');
+  const pending = JSON.parse(JSON.stringify(reserveConstructionStep(free, request)));
+  const command = { id: 'frame', status: 'done', action: 'sgc_place_bs_foundation',
+    detail: 'Placed native BSBB_FOUND4_FR at <104, 1, 200>',
+    build_pose: { classname: 'BSBB_FOUND4_FR', x: 104, y: 1, z: 200, terrain_min_y: 0.4, terrain_max_y: 0.9 } };
+  assert.equal(settleConstructionStep(pending, command, 10).completed.length, 0);
+  const materials = [{ classname: 'Nail', quantity: 2, ground_quantity: 0 }];
+  const placed = settleConstructionStep(pending, { ...command, materials_used: materials }, 10);
+  assert.equal(placed.completed.length, 1);
+  assert.equal(placed.pendingPlacement, null);
+  assert.deepEqual(placed.layout.nodes.map(node => node.state), ['placed', 'planned', 'planned', 'planned']);
+  const extension = { ...request, id: 'next-frame', step: { x: 108, z: 200, kind: 'frame' } };
+  assert.equal(reserveConstructionStep(placed, extension), placed);
+  assert.equal(settlementStage({ headquarters: null, frames: 1, floors: 0 }, true, true), 'floors');
+  const floor = reserveConstructionStep(placed, { ...request, id: 'floor', step: { ...site, kind: 'floor' } });
+  const finished = settleConstructionStep(floor, { id: 'floor', status: 'done', action: 'sgc_finish_bs_floor',
+    detail: 'Native BS floor upgrade completed', materials_used: materials }, 20);
+  assert.equal(constructionProgress(finished).floors.length, 1);
+  assert.deepEqual(finished.layout.nodes[0], { id: 'tile-1', site, supports: [], state: 'completed',
+    frameReceipt: 'frame', floorReceipt: 'floor', elevation: 1, terrainRange: [0.4, 0.9] });
+  const saved = JSON.parse(JSON.stringify(finished));
+  const snapped = reserveConstructionStep(saved, extension);
+  assert.equal(snapped.pendingPlacement?.id, 'next-frame');
+  assert.deepEqual(settlementFoundationSite(null, [], home, 0, saved.layout), { x: 108, y: 1, z: 200 });
+  const highReceipt = { ...command, id: 'next-frame', detail: 'Placed native BSBB_FOUND4_FR at <108, 2, 200>',
+    build_pose: { ...command.build_pose, x: 108, y: 2 }, materials_used: materials };
+  assert.equal(settleConstructionStep(snapped, highReceipt, 30).pendingPlacement.verification, 'required');
+  assert.equal(reserveConstructionStep(finished, { ...extension, step: { x: 108, z: 204, kind: 'frame' } }), finished);
+  assert.equal(settlementStage({ headquarters: null, frames: 1, floors: 1 }, true, true), 'frames');
+  assert.deepEqual(settlementFoundationSite(null, constructionProgress(finished).frames, home, 1), { x: 108, y: 0, z: 200 });
+});
 
 test('project view distinguishes missing material reports from registered construction', () => {
   const team = 'sgc-squad-1';
