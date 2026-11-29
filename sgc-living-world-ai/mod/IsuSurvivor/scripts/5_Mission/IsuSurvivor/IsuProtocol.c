@@ -105,6 +105,12 @@ class IsuBuildPose
 	float z;
 	float terrain_min_y;
 	float terrain_max_y;
+	string host_classname;
+	float host_x;
+	float host_y;
+	float host_z;
+	string host_receiver;
+	string host_male;
 }
 
 class IsuCommandStatus

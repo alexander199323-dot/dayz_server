@@ -74,6 +74,90 @@ test('outside-territory settlement places and finishes a first floor before sele
   assert.deepEqual(settlementFoundationSite(null, constructionProgress(finished).frames, home, 1), { x: 108, y: 0, z: 200 });
 });
 
+test('wall and window frame-to-PLK receipts require the native floor socket, pose and exact bills', () => {
+  const completed = [];
+  for (let index = 0; index < 4; index++) {
+    const site = { x: 100 + (index % 2) * 4, z: 200 + Math.floor(index / 2) * 4 };
+    completed.push({ kind: 'frame', ...site, id: 'frame-' + index });
+    completed.push({ kind: 'floor', ...site, id: 'floor-' + index });
+  }
+  const project = { members: ['builder'], freeBuild: true, completed };
+  const wallFrameCost = [{ ClassName: 'WoodenPlank', Amount: 4 }, { ClassName: 'Nail', Amount: 6 }];
+  const wallCost = [{ ClassName: 'WoodenPlank', Amount: 13 }, { ClassName: 'Nail', Amount: 36 },
+    { ClassName: 'MetalWire', Amount: 1 }];
+  const windowFrameCost = [{ ClassName: 'WoodenPlank', Amount: 3 }, { ClassName: 'Nail', Amount: 6 }];
+  const windowCost = [{ ClassName: 'WoodenPlank', Amount: 13 }, { ClassName: 'Nail', Amount: 36 },
+    { ClassName: 'MetalWire', Amount: 1 }];
+  const socket = { receiver: 'North', male: 'Bottom' };
+  const blueprintInventory = [{ classname: 'BSBB_Blueprint', quantity: 0, health: 100 }];
+  assert.equal(nextSettlementMaterials(project, [{ slot: 'builder', live: true, inventory: blueprintInventory }],
+    { wallFrames: wallFrameCost }).requiredTool, 'BSBB_Blueprint');
+  const wallFrameRequest = { id: 'wall-frame', slot: 'builder', expectedMaterials: wallFrameCost,
+    step: { x: 100, z: 200, kind: 'wallFrame', ...socket } };
+  assert.equal(settlementStage({ headquarters: null, frames: 4, floors: 4 }, true, true), 'wallFrames');
+  const wallFramePending = reserveConstructionStep(project, wallFrameRequest);
+  assert.notEqual(wallFramePending, project);
+  const wallFramePose = { classname: 'BSBB_WALL4_FR', x: 100, y: 1, z: 198,
+    terrain_min_y: 0.8, terrain_max_y: 1.2, host_classname: 'BSBB_FOUND4_T1',
+    host_x: 100, host_y: 1, host_z: 200, host_receiver: socket.receiver, host_male: socket.male };
+  const wallFrameCommand = { id: 'wall-frame', status: 'done', action: 'sgc_place_bs_wall',
+    detail: 'Placed native BSBB_WALL4_FR at <100, 1, 198>', build_pose: wallFramePose,
+    materials_used: [{ classname: 'WoodenPlank', quantity: 4, ground_quantity: 4 },
+      { classname: 'Nail', quantity: 6, ground_quantity: 6 }] };
+  const wrongSocket = settleConstructionStep(wallFramePending, { ...wallFrameCommand,
+    build_pose: { ...wallFramePose, host_receiver: 'South' } }, 40);
+  assert.equal(wrongSocket.completed.length, completed.length);
+  assert.equal(wrongSocket.pendingPlacement.verification, 'required');
+  const framedWall = settleConstructionStep(wallFramePending, wallFrameCommand, 50);
+  assert.equal(constructionProgress(framedWall).wallFrames.length, 1);
+  assert.equal(settlementStage({ headquarters: null, frames: 4, floors: 4, wallFrames: 1 }, true, true), 'walls');
+  assert.equal(nextSettlementMaterials(framedWall, [{ slot: 'builder', live: true,
+    inventory: [{ classname: 'Hammer', quantity: 1, health: 100 }] }], { walls: wallCost }).requiredTool, 'Hammer');
+
+  const wallRequest = { id: 'wall-finish', slot: 'builder', expectedMaterials: wallCost,
+    step: { x: 100, z: 200, kind: 'wall', ...socket } };
+  const wallPending = reserveConstructionStep(framedWall, wallRequest);
+  const wallPose = { ...wallFramePose, classname: 'BSBB_WALL4_PLK' };
+  const wallCommand = { id: 'wall-finish', status: 'done', action: 'sgc_finish_bs_wall',
+    detail: 'Native BS wall upgrade completed', build_pose: wallPose,
+    materials_used: [{ classname: 'WoodenPlank', quantity: 13, ground_quantity: 13 },
+      { classname: 'Nail', quantity: 36, ground_quantity: 36 },
+      { classname: 'MetalWire', quantity: 1, ground_quantity: 1 }] };
+  const walled = settleConstructionStep(wallPending, wallCommand, 60);
+  assert.equal(constructionProgress(walled).walls.length, 1);
+  assert.equal(settlementStage({ headquarters: null, frames: 4, floors: 4, wallFrames: 1, walls: 1 }, true, true), 'windowFrames');
+  assert.equal(reserveConstructionStep(walled, wallFrameRequest), walled);
+
+  const windowFrameRequest = { id: 'window-frame', slot: 'builder', expectedMaterials: windowFrameCost,
+    step: { x: 104, z: 200, kind: 'windowFrame', ...socket } };
+  const windowFramePending = reserveConstructionStep(walled, windowFrameRequest);
+  assert.notEqual(windowFramePending, walled);
+  const windowFramePose = { ...wallFramePose, classname: 'BSBB_WALLWIN_FR', x: 104, z: 198,
+    host_x: 104, host_z: 200 };
+  const windowFrameCommand = { id: 'window-frame', status: 'done', action: 'sgc_place_bs_window',
+    detail: 'Placed native BSBB_WALLWIN_FR at <104, 1, 198>', build_pose: windowFramePose,
+    materials_used: [{ classname: 'WoodenPlank', quantity: 3, ground_quantity: 3 },
+      { classname: 'Nail', quantity: 6, ground_quantity: 6 }] };
+  const framedWindow = settleConstructionStep(windowFramePending, windowFrameCommand, 70);
+  assert.equal(constructionProgress(framedWindow).windowFrames.length, 1);
+  assert.equal(settlementStage({ headquarters: null, frames: 4, floors: 4, wallFrames: 1, walls: 1,
+    windowFrames: 1 }, true, true), 'windows');
+
+  const windowRequest = { id: 'window-finish', slot: 'builder', expectedMaterials: windowCost,
+    step: { x: 104, z: 200, kind: 'window', ...socket } };
+  const windowPending = reserveConstructionStep(framedWindow, windowRequest);
+  const windowPose = { ...windowFramePose, classname: 'BSBB_WALLWIN_PLK' };
+  const windowCommand = { id: 'window-finish', status: 'done', action: 'sgc_finish_bs_window',
+    detail: 'Native BS window upgrade completed', build_pose: windowPose,
+    materials_used: [{ classname: 'WoodenPlank', quantity: 13, ground_quantity: 13 },
+      { classname: 'Nail', quantity: 36, ground_quantity: 36 },
+      { classname: 'MetalWire', quantity: 1, ground_quantity: 1 }] };
+  const finished = settleConstructionStep(windowPending, windowCommand, 80);
+  assert.equal(constructionProgress(finished).windows.length, 1);
+  assert.equal(settlementStage({ headquarters: null, frames: 4, floors: 4, wallFrames: 1,
+    walls: 1, windowFrames: 1, windows: 1 }, true, true), null);
+});
+
 test('project view distinguishes missing material reports from registered construction', () => {
   const team = 'sgc-squad-1';
   const agents = [

@@ -34,7 +34,8 @@ export function settlementOverview(agents, costs = {}) {
       outstandingMaterialTypes: [...deficits].sort(),
       memberMaterials,
       potentialHandoffs: reports.flatMap(recipient => {
-        if (!['blueprint', 'headquarters', 'frames', 'floors'].includes(recipient.goalPlan.stage)) return [];
+        if (!['blueprint', 'headquarters', 'frames', 'floors', 'wallFrames', 'walls',
+          'windowFrames', 'windows'].includes(recipient.goalPlan.stage)) return [];
         const requirements = costs[recipient.goalPlan.stage] ?? [];
         const missing = materialDeficits(requirements, recipient.inventory ?? []);
         return materialHandoffOffers(recipient, members, missing);
@@ -82,11 +83,23 @@ export function recordConstructionReceipt(project, pending, command, now) {
   if (!step || typeof step.x !== 'number' || typeof step.z !== 'number'
     || !Number.isFinite(step.x) || !Number.isFinite(step.z)) return project;
   if (!verifiedConstructionStep(step, command)) return project;
+  const progress = constructionProgress(project);
   const pose = command.build_pose;
   if (pose != null) {
-    const expected = { headquarters: 'BSBB_HQ_T1', frame: 'BSBB_FOUND4_FR', floor: 'BSBB_FOUND4_T1' }[step.kind];
+    const expected = { headquarters: 'BSBB_HQ_T1', frame: 'BSBB_FOUND4_FR', floor: 'BSBB_FOUND4_T1',
+      wallFrame: 'BSBB_WALL4_FR', wall: 'BSBB_WALL4_PLK',
+      windowFrame: 'BSBB_WALLWIN_FR', window: 'BSBB_WALLWIN_PLK' }[step.kind];
     if (pose.classname !== expected || ![pose.x, pose.y, pose.z, pose.terrain_min_y, pose.terrain_max_y].every(Number.isFinite)
-      || Math.hypot(pose.x - step.x, pose.z - step.z) > 0.35 || pose.terrain_min_y > pose.terrain_max_y) return project;
+      || pose.terrain_min_y > pose.terrain_max_y) return project;
+    if (['wallFrame', 'wall', 'windowFrame', 'window'].includes(step.kind)) {
+      if (pose.host_classname !== 'BSBB_FOUND4_T1'
+        || ![pose.host_x, pose.host_y, pose.host_z].every(Number.isFinite)
+        || pose.host_receiver !== step.receiver || pose.host_male !== step.male
+        || Math.hypot(pose.host_x - step.x, pose.host_z - step.z) > 0.35
+        || Math.hypot(pose.x - pose.host_x, pose.z - pose.host_z) > 3.5) return project;
+    } else if (Math.hypot(pose.x - step.x, pose.z - step.z) > 0.35) {
+      return project;
+    }
     if (step.kind === 'frame' && pending.freeBuild && project.layout) {
       const planned = project.layout.nodes.find(node => node.site.x === step.x && node.site.z === step.z);
       const supportHeight = planned && expectedTileElevation(project.layout, planned);
@@ -102,6 +115,7 @@ export function recordConstructionReceipt(project, pending, command, now) {
   }
   const groups = Object.groupBy(project.completed, entry => entry.kind);
   const count = kind => groups[kind]?.length ?? 0;
+  const sameSite = entry => entry.x === step.x && entry.z === step.z;
   if (step.kind === 'headquarters') {
     if (count('headquarters')) return project;
   } else if (step.kind === 'frame') {
@@ -109,6 +123,16 @@ export function recordConstructionReceipt(project, pending, command, now) {
   } else if (step.kind === 'floor') {
     if (!groups.frame?.some(entry => entry.x === step.x && entry.z === step.z)
       || groups.floor?.some(entry => entry.x === step.x && entry.z === step.z)) return project;
+  } else if (step.kind === 'wallFrame') {
+    if (progress.frames.length < 4 || progress.floors.length < 4
+      || !groups.floor?.some(sameSite) || count('wallFrame')) return project;
+  } else if (step.kind === 'wall') {
+    if (!groups.wallFrame?.some(sameSite) || count('wall')) return project;
+  } else if (step.kind === 'windowFrame') {
+    if (!count('wall') || progress.floors.length < 4
+      || !groups.floor?.some(sameSite) || count('windowFrame')) return project;
+  } else if (step.kind === 'window') {
+    if (!groups.windowFrame?.some(sameSite) || count('window')) return project;
   } else {
     return project;
   }
@@ -152,6 +176,27 @@ function verifiedConstructionStep(step, command) {
     return command.action === 'sgc_finish_bs_floor'
       && ['Owned floor is finished', 'Native BS floor upgrade completed'].includes(detail);
   }
+  if (['wallFrame', 'wall', 'windowFrame', 'window'].includes(step.kind)) {
+    const expected = { wallFrame: 'BSBB_WALL4_FR', wall: 'BSBB_WALL4_PLK',
+      windowFrame: 'BSBB_WALLWIN_FR', window: 'BSBB_WALLWIN_PLK' }[step.kind];
+    const action = { wallFrame: 'sgc_place_bs_wall', wall: 'sgc_finish_bs_wall',
+      windowFrame: 'sgc_place_bs_window', window: 'sgc_finish_bs_window' }[step.kind];
+    const pose = command.build_pose;
+    const finish = step.kind === 'wall' || step.kind === 'window';
+    const expectedDetail = step.kind === 'wall' ? 'Native BS wall upgrade completed'
+      : 'Native BS window upgrade completed';
+    if (command.action !== action || (finish ? detail !== expectedDetail : !detail.startsWith('Placed native ' + expected + ' at '))
+      || pose?.classname !== expected || pose.host_classname !== 'BSBB_FOUND4_T1'
+      || pose.host_receiver !== step.receiver || pose.host_male !== step.male
+      || ![pose.x, pose.y, pose.z, pose.host_x, pose.host_y, pose.host_z].every(Number.isFinite)
+      || Math.hypot(pose.host_x - step.x, pose.host_z - step.z) > 0.35) return false;
+    if (finish) return true;
+    const prefix = 'Placed native ' + expected + ' at ';
+    const vector = /^<(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)>$/.exec(detail.slice(prefix.length));
+    const coords = vector?.slice(1).map(Number);
+    return coords && coords.every(Number.isFinite)
+      && Math.hypot(coords[0] - pose.x, coords[2] - pose.z) <= 0.35;
+  }
   const headquarters = step.kind === 'headquarters';
   const expected = headquarters ? 'BSBB_HQ_T1' : 'BSBB_FOUND4_FR';
   if (command.action !== (headquarters ? 'sgc_place_bs_hq' : 'sgc_place_bs_foundation')) return false;
@@ -170,14 +215,24 @@ export function constructionProgress(project) {
   const headquarters = completed.find(step => step.kind === 'headquarters') ?? null;
   const frames = completed.filter(step => step.kind === 'frame');
   const floors = completed.filter(step => step.kind === 'floor');
-  return { headquarters, frames, floors };
+  const wallFrames = completed.filter(step => step.kind === 'wallFrame');
+  const walls = completed.filter(step => step.kind === 'wall');
+  const windowFrames = completed.filter(step => step.kind === 'windowFrame');
+  const windows = completed.filter(step => step.kind === 'window');
+  return { headquarters, frames, floors, wallFrames, walls, windowFrames, windows };
 }
 
-export function settlementStage({ headquarters, frames, floors }, blueprint, freeBuild) {
+export function settlementStage({ headquarters, frames, floors, wallFrames = 0, walls = 0,
+  windowFrames = 0, windows = 0 }, blueprint, freeBuild) {
   if (!headquarters && !freeBuild) return blueprint ? 'headquarters' : 'blueprint';
   if (freeBuild && floors < frames) return 'floors';
   if (frames < 4) return freeBuild && !blueprint ? 'blueprint' : 'frames';
-  return floors < frames ? 'floors' : null;
+  if (floors < frames) return 'floors';
+  if (wallFrames < 1) return 'wallFrames';
+  if (walls < 1) return 'walls';
+  if (windowFrames < 1) return 'windowFrames';
+  if (windows < 1) return 'windows';
+  return null;
 }
 
 function foundationLayout(first, completed) {
@@ -239,14 +294,16 @@ export function planSiteSupply(bill, inventory, nearby, site, position, radius) 
 }
 
 export function nextSettlementMaterials(project, agents, costs) {
-  const { headquarters, frames, floors } = constructionProgress(project);
+  const { headquarters, frames, floors, wallFrames, walls, windowFrames, windows } = constructionProgress(project);
   const active = agents.filter(agent => agent.live && Array.isArray(agent.inventory));
   const has = (agent, classname) => agent.inventory.some(item => item.classname === classname && item.health > 0);
-  const stage = settlementStage({ headquarters, frames: frames.length, floors: floors.length },
+  const stage = settlementStage({ headquarters, frames: frames.length, floors: floors.length,
+    wallFrames: wallFrames.length, walls: walls.length, windowFrames: windowFrames.length, windows: windows.length },
     active.some(agent => has(agent, 'BSBB_Blueprint')), project?.freeBuild);
   const requirements = costs[stage];
   if (!requirements?.length) return null;
-  const tool = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer' }[stage];
+  const tool = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer',
+    wallFrames: 'BSBB_Blueprint', walls: 'Hammer', windowFrames: 'BSBB_Blueprint', windows: 'Hammer' }[stage];
   const candidates = active.filter(agent => !tool || has(agent, tool)).map(agent => {
     const deficits = materialDeficits(requirements, agent.inventory);
     const need = requirements.reduce((sum, item) => sum + deficits[item.ClassName] / item.Amount, 0);
@@ -262,7 +319,7 @@ export function nextSettlementMaterials(project, agents, costs) {
 
 export function reserveConstructionStep(project, request) {
   if (!project || project.pendingPlacement || !request.id || !project.members.includes(request.slot)
-    || !['headquarters', 'frame', 'floor'].includes(request.step?.kind)
+    || !['headquarters', 'frame', 'floor', 'wallFrame', 'wall', 'windowFrame', 'window'].includes(request.step?.kind)
     || ![request.step.x, request.step.z].every(Number.isFinite)) return project;
   const progress = constructionProgress(project);
   const sameSite = entry => entry.x === request.step.x && entry.z === request.step.z;
@@ -274,7 +331,14 @@ export function reserveConstructionStep(project, request) {
   }
   if ((request.step.kind === 'headquarters' && progress.headquarters)
     || (request.step.kind === 'frame' && ((!progress.headquarters && !project.freeBuild) || progress.frames.length >= 4 || progress.frames.some(sameSite)))
-    || (request.step.kind === 'floor' && (!progress.frames.some(sameSite) || progress.floors.some(sameSite)))) return project;
+    || (request.step.kind === 'floor' && (!progress.frames.some(sameSite) || progress.floors.some(sameSite)))
+    || (['wallFrame', 'wall', 'windowFrame', 'window'].includes(request.step.kind)
+      && (progress.frames.length < 4 || progress.floors.length < 4 || !progress.floors.some(sameSite)
+        || request.step.receiver !== 'North' || request.step.male !== 'Bottom'))
+    || (request.step.kind === 'wallFrame' && progress.wallFrames.length)
+    || (request.step.kind === 'wall' && (!progress.wallFrames.some(sameSite) || progress.walls.length))
+    || (request.step.kind === 'windowFrame' && (!progress.walls.length || progress.windowFrames.length))
+    || (request.step.kind === 'window' && (!progress.windowFrames.some(sameSite) || progress.windows.length))) return project;
   return { ...project, pendingPlacement: { ...request, ...(project.freeBuild ? { freeBuild: true } : {}) } };
 }
 

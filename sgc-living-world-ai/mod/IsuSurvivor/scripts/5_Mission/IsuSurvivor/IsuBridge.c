@@ -878,14 +878,29 @@ class IsuBridge
 			case "sgc_place_bs_foundation":
 				SgcPlaceBsPiece(cmd, false);
 				break;
+			case "sgc_place_bs_wall":
+				SgcPlaceBsWall(cmd, false);
+				break;
+			case "sgc_place_bs_window":
+				SgcPlaceBsWall(cmd, true);
+				break;
+			case "sgc_finish_bs_wall":
+				SgcFinishBsWall(cmd, false);
+				break;
+			case "sgc_finish_bs_window":
+				SgcFinishBsWall(cmd, true);
+				break;
 			case "sgc_finish_bs_floor":
 				SgcFinishBsFloor(cmd);
 				break;
 			case "sgc_stage_bs_floor_supply":
-				SgcStageBsSupply(cmd, true);
+				SgcStageBsSupply(cmd, true, "BSBB_FOUND4_T1", false);
 				break;
 			case "sgc_stage_bs_foundation_supply":
-				SgcStageBsSupply(cmd, false);
+				SgcStageBsSupply(cmd, false, "BSBB_FOUND4_FR", false);
+				break;
+			case "sgc_stage_bs_wall_supply":
+				SgcStageBsWallSupply(cmd);
 				break;
 			case "sgc_raid_bs_entry":
 				SgcRaidBsEntry(cmd);
@@ -6569,7 +6584,36 @@ class IsuBridge
 		return SgcConfigureBsFoundation(request, mode, 0, territory, true);
 	}
 
-	private void SgcStageBsSupply(IsuCommand cmd, bool floor)
+	private bool SgcCanStageBsWallSupply(vector site, BSBB_Territory territory)
+	{
+		if (!territory)
+			return false;
+		array<Object> objects = new array<Object>();
+		array<CargoBase> cargos = new array<CargoBase>();
+		GetGame().GetObjectsAtPosition3D(site, 3.0, objects, cargos);
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		foreach (Object object : objects)
+		{
+			BSBB_Base floor = BSBB_Base.Cast(object);
+			if (floor && floor.GetType() == "BSBB_FOUND4_T1" && floor.BSBB_Owner() == owner && Dist2D(floor.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(floor, territory, false))
+				return true;
+		}
+		m_CmdDetail = "No matching clan-owned finished floor for wall supply staging";
+		return false;
+	}
+
+	private void SgcStageBsWallSupply(IsuCommand cmd)
+	{
+		if (cmd.target != "BSBB_WALL4_FR" && cmd.target != "BSBB_WALL4_PLK" && cmd.target != "BSBB_WALLWIN_FR" && cmd.target != "BSBB_WALLWIN_PLK")
+		{
+			m_CmdStatus = "failed";
+			m_CmdDetail = "Wall supply staging requires a supported native wall bill";
+			return;
+		}
+		SgcStageBsSupply(cmd, false, cmd.target, true);
+	}
+
+	private void SgcStageBsSupply(IsuCommand cmd, bool floor, string pieceType, bool wall)
 	{
 		if (!NpcReadyOnFoot())
 			return;
@@ -6585,14 +6629,15 @@ class IsuBridge
 		}
 		SgcBsPlacementIdentity.s_Pilot = m_Npc;
 		SgcBsPlacementIdentity.s_Owner = owner;
-		bool approved = SgcCanStageBsSupply(site, territory, floor, cmd.target);
+		bool approved = false;
+		if (wall)
+			approved = SgcCanStageBsWallSupply(site, territory);
+		else
+			approved = SgcCanStageBsSupply(site, territory, floor, cmd.target);
 		SgcBsPlacementIdentity.s_Pilot = null;
 		SgcBsPlacementIdentity.s_Owner = "";
 		if (!approved)
 			return;
-		string pieceType = "BSBB_FOUND4_FR";
-		if (floor)
-			pieceType = "BSBB_FOUND4_T1";
 		array<ref BSBB_CostItem> bill = BSBB_Materials.CostOf(pieceType);
 		bool requiredMaterial = false;
 		if (bill)
@@ -6748,6 +6793,20 @@ class IsuBridge
 		m_SgcBuildPose.terrain_max_y = terrainMax;
 	}
 
+	private void SgcNoteBsWallBuildPose(BSBB_Base piece, BSBB_Base host, string receiver, string male)
+	{
+		SgcNoteBsBuildPose(piece);
+		if (!m_SgcBuildPose || !host)
+			return;
+		vector hostPosition = host.GetPosition();
+		m_SgcBuildPose.host_classname = host.GetType();
+		m_SgcBuildPose.host_x = hostPosition[0];
+		m_SgcBuildPose.host_y = hostPosition[1];
+		m_SgcBuildPose.host_z = hostPosition[2];
+		m_SgcBuildPose.host_receiver = receiver;
+		m_SgcBuildPose.host_male = male;
+	}
+
 	private BSBB_Base SgcBsFloorSurface(vector near, out vector contact)
 	{
 		Object touched;
@@ -6854,6 +6913,375 @@ class IsuBridge
 		SgcPlaceBsPieceOwned(cmd, headquarters);
 		SgcBsPlacementIdentity.s_Pilot = null;
 		SgcBsPlacementIdentity.s_Owner = "";
+	}
+
+	private void SgcPlaceBsWall(IsuCommand cmd, bool window)
+	{
+		if (!NpcReadyOnFoot())
+			return;
+		SgcBsPlacementIdentity.s_Pilot = m_Npc;
+		SgcBsPlacementIdentity.s_Owner = m_Npc.SgcTerritoryOwnerID();
+		SgcPlaceBsWallOwned(cmd, window);
+		SgcBsPlacementIdentity.s_Pilot = null;
+		SgcBsPlacementIdentity.s_Owner = "";
+	}
+
+	private void SgcPlaceBsWallOwned(IsuCommand cmd, bool window)
+	{
+		m_CmdStatus = "failed";
+		vector site = ResolvePos(cmd);
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0 || cmd.text != "North")
+		{
+			m_CmdDetail = "Clan wall placement requires a nearby builder and the verified North floor socket";
+			return;
+		}
+
+		BSBB_Territory territory = BSBB_Territory.Get();
+		BSBB_ConfigData settings = BSBB_Config.Get();
+		if (!territory || !settings || !settings.Placement || !settings.Placement.WorldCollision)
+		{
+			m_CmdDetail = "Native wall placement requires BS world collision checks";
+			return;
+		}
+
+		string expected = "BSBB_WALL4_FR";
+		string finished = "BSBB_WALL4_PLK";
+		string holo = "BSBB_WALL4_HOLO";
+		if (window)
+		{
+			expected = "BSBB_WALLWIN_FR";
+			finished = "BSBB_WALLWIN_PLK";
+			holo = "BSBB_WALLWIN_HOLO";
+		}
+
+		array<Object> objects = new array<Object>();
+		array<CargoBase> cargos = new array<CargoBase>();
+		GetGame().GetObjectsAtPosition3D(site, 3.0, objects, cargos);
+		BSBB_Base host;
+		foreach (Object object : objects)
+		{
+			BSBB_Base candidate = BSBB_Base.Cast(object);
+			if (candidate && candidate.GetType() == "BSBB_FOUND4_T1" && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
+			{
+				host = candidate;
+				break;
+			}
+		}
+		if (!host)
+		{
+			m_CmdDetail = "Native wall placement requires an owned finished clan floor";
+			return;
+		}
+
+		BSBB_TypeInfo hostInfo = BSBB_Catalog.Info(host);
+		BSBB_TypeInfo pieceInfo = BSBB_Catalog.InfoClass(holo);
+		if (!hostInfo || !pieceInfo)
+		{
+			m_CmdDetail = "Native wall and floor socket metadata is unavailable";
+			return;
+		}
+		BSBB_Socket receiver = hostInfo.Socket("North");
+		BSBB_Socket male = pieceInfo.Socket("Bottom");
+		if (!receiver || !male || !receiver.IsReceiver() || !receiver.Accepts(holo, "Bottom") || !male.m_Male)
+		{
+			m_CmdDetail = "The finished floor does not expose the verified North wall socket";
+			return;
+		}
+		BSBB_Pose preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
+		if (!preview)
+		{
+			m_CmdDetail = "Native floor-to-wall snap pose could not be calculated";
+			return;
+		}
+		BSBB_Compound.AdjustSnap(pieceInfo, preview);
+		bool freeSite = SgcBsOutsideAllowed(territory, preview.m_Pos) && territory.CanBuild(m_Npc, preview.m_Pos);
+		if (!territory.IsMember(m_Npc, preview.m_Pos) && !freeSite)
+		{
+			m_CmdDetail = "The snapped wall site is outside the builder's authorized territory";
+			return;
+		}
+
+		objects.Clear();
+		cargos.Clear();
+		GetGame().GetObjectsAtPosition3D(preview.m_Pos, 1.0, objects, cargos);
+		foreach (Object nearby : objects)
+		{
+			BSBB_Base existing = BSBB_Base.Cast(nearby);
+			if (existing && (existing.GetType() == expected || existing.GetType() == finished) && Dist2D(existing.GetPosition(), preview.m_Pos) <= 0.35 && SgcCanUseBsPiece(existing, territory, false))
+			{
+				SgcNoteBsWallBuildPose(existing, host, "North", "Bottom");
+				m_CmdStatus = "done";
+				m_CmdDetail = "Already connected native " + existing.GetType();
+				return;
+			}
+		}
+
+		ItemBase blueprint = BSBB_Blueprint.Cast(m_Npc.GetEntityInHands());
+		if (!blueprint)
+		{
+			array<EntityAI> items = new array<EntityAI>();
+			m_Npc.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+			foreach (EntityAI item : items)
+			{
+				BSBB_Blueprint candidateBlueprint = BSBB_Blueprint.Cast(item);
+				if (candidateBlueprint && !candidateBlueprint.IsRuined())
+				{
+					blueprint = candidateBlueprint;
+					break;
+				}
+			}
+		}
+		if (!blueprint || blueprint.IsRuined() || !SgcHoldBsItem(blueprint))
+		{
+			m_CmdDetail = "Clan wall placement requires an intact blueprint and room to stow the held item";
+			return;
+		}
+
+		BSBB_PlaceRequest request = new BSBB_PlaceRequest();
+		request.FromPose(holo, preview, BSBB_PlaceRequest.MODE_SNAP);
+		if (!request.m_Host || !BSBB_Construction.WaitPlace(m_Npc))
+		{
+			m_CmdDetail = "Native BS wall placement cooldown is active or its snap request is invalid";
+			return;
+		}
+
+		array<ref BSBB_CostItem> bill = BSBB_Materials.CostOf(expected);
+		array<ItemBase> materialSources = new array<ItemBase>();
+		array<ItemBase> groundSources = new array<ItemBase>();
+		array<ref IsuBuildMaterialUse> materialUse = new array<ref IsuBuildMaterialUse>();
+		if (freeSite)
+		{
+			SgcBsSupplyScope.Actor = m_Npc;
+			SgcBsSupplyScope.Owner = owner;
+			SgcBsSupplyScope.Site = site;
+		}
+		if (!SgcObserveBsCost(bill, materialSources, groundSources, materialUse))
+		{
+			SgcBsSupplyScope.Actor = null;
+			SgcBsSupplyScope.Owner = "";
+			m_CmdDetail = "Native wall placement requires a configured material bill";
+			return;
+		}
+		if (!SgcBsSupplyCovers(bill, materialSources, site, freeSite))
+		{
+			SgcBsSupplyScope.Actor = null;
+			SgcBsSupplyScope.Owner = "";
+			m_CmdDetail = "Native wall bill needs authorized clan supplies in range";
+			return;
+		}
+
+		string reason;
+		BSBB_Base piece = BSBB_Construction.PlaceServer(m_Npc, blueprint, request, reason, false);
+		SgcBsSupplyScope.Actor = null;
+		SgcBsSupplyScope.Owner = "";
+		if (!piece)
+		{
+			m_CmdDetail = "Native BS wall placement rejected: " + reason;
+			return;
+		}
+		vector piecePosition = piece.GetPosition();
+		if (piece.GetType() != expected || Dist2D(piecePosition, preview.m_Pos) > 0.35 || Math.AbsFloat(piecePosition[1] - preview.m_Pos[1]) > 0.25)
+		{
+			m_CmdDetail = "Native BS wall placement outcome did not match the calculated socket pose";
+			return;
+		}
+		if (freeSite && piece.BSBB_Owner() == "" && !piece.SgcBindNewBsPieceOwner(owner))
+		{
+			m_CmdDetail = "Native BS wall placement outcome unconfirmed: clan ownership could not be bound";
+			return;
+		}
+		if (!SgcCanUseBsPiece(piece, territory, false) || !SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
+			return;
+		SgcNoteBsWallBuildPose(piece, host, "North", "Bottom");
+		m_CmdStatus = "done";
+		m_CmdDetail = "Placed native " + piece.GetType() + " at " + piece.GetPosition();
+	}
+
+	private void SgcFinishBsWall(IsuCommand cmd, bool window)
+	{
+		if (!NpcReadyOnFoot())
+			return;
+		SgcBsPlacementIdentity.s_Pilot = m_Npc;
+		SgcBsPlacementIdentity.s_Owner = m_Npc.SgcTerritoryOwnerID();
+		SgcFinishBsWallOwned(cmd, window);
+		SgcBsPlacementIdentity.s_Pilot = null;
+		SgcBsPlacementIdentity.s_Owner = "";
+	}
+
+	private void SgcFinishBsWallOwned(IsuCommand cmd, bool window)
+	{
+		m_CmdStatus = "failed";
+		vector site = ResolvePos(cmd);
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0)
+		{
+			m_CmdDetail = "Clan wall finishing requires a nearby builder out of combat";
+			return;
+		}
+
+		BSBB_Territory territory = BSBB_Territory.Get();
+		if (!territory)
+			return;
+		array<Object> objects = new array<Object>();
+		array<CargoBase> cargos = new array<CargoBase>();
+		GetGame().GetObjectsAtPosition3D(site, 3.0, objects, cargos);
+		BSBB_Base host;
+		foreach (Object object : objects)
+		{
+			BSBB_Base candidate = BSBB_Base.Cast(object);
+			if (candidate && candidate.GetType() == "BSBB_FOUND4_T1" && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
+			{
+				host = candidate;
+				break;
+			}
+		}
+		if (!host)
+		{
+			m_CmdDetail = "Native wall finishing requires an owned finished clan floor";
+			return;
+		}
+
+		string frameClass = "BSBB_WALL4_FR";
+		string finishedClass = "BSBB_WALL4_PLK";
+		string doneDetail = "Native BS wall upgrade completed";
+		if (window)
+		{
+			frameClass = "BSBB_WALLWIN_FR";
+			finishedClass = "BSBB_WALLWIN_PLK";
+			doneDetail = "Native BS window upgrade completed";
+		}
+		BSBB_Base frame;
+		BSBB_Base finished;
+		BSBB_TypeInfo hostInfo;
+		BSBB_TypeInfo pieceInfo;
+		BSBB_Socket receiver;
+		BSBB_Socket male;
+		BSBB_Pose preview;
+		foreach (Object pieceObject : objects)
+		{
+			BSBB_Base candidatePiece = BSBB_Base.Cast(pieceObject);
+			if (!candidatePiece || (candidatePiece.GetType() != frameClass && candidatePiece.GetType() != finishedClass) || !SgcCanUseBsPiece(candidatePiece, territory, candidatePiece.GetType() == frameClass))
+				continue;
+			hostInfo = BSBB_Catalog.Info(host);
+			pieceInfo = BSBB_Catalog.Info(candidatePiece);
+			if (!hostInfo || !pieceInfo)
+				continue;
+			receiver = hostInfo.Socket("North");
+			male = pieceInfo.Socket("Bottom");
+			if (!receiver || !male || !receiver.IsReceiver() || !male.m_Male)
+				continue;
+			preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
+			if (!preview)
+				continue;
+			BSBB_Compound.AdjustSnap(pieceInfo, preview);
+			vector candidatePosition = candidatePiece.GetPosition();
+			if (Dist2D(candidatePosition, preview.m_Pos) > 0.35 || Math.AbsFloat(candidatePosition[1] - preview.m_Pos[1]) > 0.25)
+				continue;
+			if (candidatePiece.GetType() == finishedClass)
+				finished = candidatePiece;
+			else
+				frame = candidatePiece;
+		}
+		if (finished)
+		{
+			SgcNoteBsWallBuildPose(finished, host, "North", "Bottom");
+			m_CmdStatus = "done";
+			if (window)
+				m_CmdDetail = "Owned window is finished";
+			else
+				m_CmdDetail = "Owned wall is finished";
+			return;
+		}
+		if (!frame)
+		{
+			m_CmdDetail = "No owned native wall frame is connected to the planned floor socket";
+			return;
+		}
+
+		ItemBase hammer;
+		array<EntityAI> items = new array<EntityAI>();
+		m_Npc.GetInventory().EnumerateInventory(InventoryTraversalType.PREORDER, items);
+		foreach (EntityAI item : items)
+		{
+			ItemBase candidateHammer = ItemBase.Cast(item);
+			if (candidateHammer && candidateHammer.GetType() == "Hammer" && !candidateHammer.IsRuined())
+			{
+				hammer = candidateHammer;
+				break;
+			}
+		}
+		if (!hammer || !SgcHoldBsItem(hammer))
+		{
+			m_CmdDetail = "Native wall finishing requires an intact hammer and room to stow the held item";
+			return;
+		}
+
+		array<ref BSBB_CostItem> bill = BSBB_Materials.CostOf(finishedClass);
+		array<ItemBase> materialSources = new array<ItemBase>();
+		array<ItemBase> groundSources = new array<ItemBase>();
+		array<ref IsuBuildMaterialUse> materialUse = new array<ref IsuBuildMaterialUse>();
+		bool strict = !territory.IsMember(m_Npc, frame.GetPosition()) && SgcBsOutsideAllowed(territory, frame.GetPosition());
+		if (strict)
+		{
+			SgcBsSupplyScope.Actor = m_Npc;
+			SgcBsSupplyScope.Owner = owner;
+			SgcBsSupplyScope.Site = site;
+		}
+		if (!SgcObserveBsCost(bill, materialSources, groundSources, materialUse))
+		{
+			SgcBsSupplyScope.Actor = null;
+			SgcBsSupplyScope.Owner = "";
+			m_CmdDetail = "Native wall finishing requires a configured material bill";
+			return;
+		}
+		if (!SgcBsSupplyCovers(bill, materialSources, site, strict))
+		{
+			SgcBsSupplyScope.Actor = null;
+			SgcBsSupplyScope.Owner = "";
+			m_CmdDetail = "Native wall upgrade bill needs authorized clan supplies in range";
+			return;
+		}
+		vector framePosition = frame.GetPosition();
+		bool upgraded = BSBB_Jobs.Upgrade(m_Npc, frame, hammer, finishedClass);
+		SgcBsSupplyScope.Actor = null;
+		SgcBsSupplyScope.Owner = "";
+		if (!upgraded)
+		{
+			m_CmdDetail = "Native BS wall upgrade was denied";
+			return;
+		}
+
+		array<Object> replacements = new array<Object>();
+		GetGame().GetObjectsAtPosition3D(framePosition, 3.0, replacements, cargos);
+		foreach (Object replacement : replacements)
+		{
+			BSBB_Base upgradedPiece = BSBB_Base.Cast(replacement);
+			if (!upgradedPiece || upgradedPiece.GetType() != finishedClass || Dist2D(upgradedPiece.GetPosition(), framePosition) > 0.35 || !SgcCanUseBsPiece(upgradedPiece, territory, false))
+				continue;
+			hostInfo = BSBB_Catalog.Info(host);
+			pieceInfo = BSBB_Catalog.Info(upgradedPiece);
+			if (!hostInfo || !pieceInfo)
+				continue;
+			receiver = hostInfo.Socket("North");
+			male = pieceInfo.Socket("Bottom");
+			if (!receiver || !male || !receiver.IsReceiver() || !male.m_Male)
+				continue;
+			preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
+			if (!preview)
+				continue;
+			BSBB_Compound.AdjustSnap(pieceInfo, preview);
+			vector upgradedPosition = upgradedPiece.GetPosition();
+			if (Dist2D(upgradedPosition, preview.m_Pos) > 0.35 || Math.AbsFloat(upgradedPosition[1] - preview.m_Pos[1]) > 0.25)
+				continue;
+			if (!SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
+				return;
+			SgcNoteBsWallBuildPose(upgradedPiece, host, "North", "Bottom");
+			m_CmdStatus = "done";
+			m_CmdDetail = doneDetail;
+			return;
+		}
+		m_CmdDetail = "Native BS wall upgrade outcome unconfirmed";
 	}
 
 	private void SgcPlaceBsPieceOwned(IsuCommand cmd, bool headquarters)
