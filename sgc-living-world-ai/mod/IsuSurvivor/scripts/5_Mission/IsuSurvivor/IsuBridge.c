@@ -879,16 +879,31 @@ class IsuBridge
 				SgcPlaceBsPiece(cmd, false);
 				break;
 			case "sgc_place_bs_wall":
-				SgcPlaceBsWall(cmd, false);
+				SgcPlaceBsWall(cmd, "wall");
 				break;
 			case "sgc_place_bs_window":
-				SgcPlaceBsWall(cmd, true);
+				SgcPlaceBsWall(cmd, "window");
+				break;
+			case "sgc_place_bs_doorway":
+				SgcPlaceBsWall(cmd, "doorway");
+				break;
+			case "sgc_place_bs_door":
+				SgcPlaceBsWall(cmd, "door");
 				break;
 			case "sgc_finish_bs_wall":
-				SgcFinishBsWall(cmd, false);
+				SgcFinishBsWall(cmd, "wall");
 				break;
 			case "sgc_finish_bs_window":
-				SgcFinishBsWall(cmd, true);
+				SgcFinishBsWall(cmd, "window");
+				break;
+			case "sgc_finish_bs_doorway":
+				SgcFinishBsWall(cmd, "doorway");
+				break;
+			case "sgc_open_bs_door":
+				SgcOperateBsDoor(cmd, true);
+				break;
+			case "sgc_close_bs_door":
+				SgcOperateBsDoor(cmd, false);
 				break;
 			case "sgc_finish_bs_floor":
 				SgcFinishBsFloor(cmd);
@@ -6584,7 +6599,7 @@ class IsuBridge
 		return SgcConfigureBsFoundation(request, mode, 0, territory, true);
 	}
 
-	private bool SgcCanStageBsWallSupply(vector site, BSBB_Territory territory)
+	private bool SgcCanStageBsWallSupply(vector site, BSBB_Territory territory, string hostClass)
 	{
 		if (!territory)
 			return false;
@@ -6594,17 +6609,17 @@ class IsuBridge
 		string owner = m_Npc.SgcTerritoryOwnerID();
 		foreach (Object object : objects)
 		{
-			BSBB_Base floor = BSBB_Base.Cast(object);
-			if (floor && floor.GetType() == "BSBB_FOUND4_T1" && floor.BSBB_Owner() == owner && Dist2D(floor.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(floor, territory, false))
+			BSBB_Base host = BSBB_Base.Cast(object);
+			if (host && host.GetType() == hostClass && host.BSBB_Owner() == owner && Dist2D(host.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(host, territory, false))
 				return true;
 		}
-		m_CmdDetail = "No matching clan-owned finished floor for wall supply staging";
+		m_CmdDetail = "No matching clan-owned finished host for construction supplies";
 		return false;
 	}
 
 	private void SgcStageBsWallSupply(IsuCommand cmd)
 	{
-		if (cmd.target != "BSBB_WALL4_FR" && cmd.target != "BSBB_WALL4_PLK" && cmd.target != "BSBB_WALLWIN_FR" && cmd.target != "BSBB_WALLWIN_PLK")
+		if (cmd.target != "BSBB_WALL4_FR" && cmd.target != "BSBB_WALL4_PLK" && cmd.target != "BSBB_WALLWIN_FR" && cmd.target != "BSBB_WALLWIN_PLK" && cmd.target != "BSBB_WALLDOOR_FR" && cmd.target != "BSBB_WALLDOOR_PLK" && cmd.target != "BSBB_DOOR1_T1")
 		{
 			m_CmdStatus = "failed";
 			m_CmdDetail = "Wall supply staging requires a supported native wall bill";
@@ -6631,7 +6646,12 @@ class IsuBridge
 		SgcBsPlacementIdentity.s_Owner = owner;
 		bool approved = false;
 		if (wall)
-			approved = SgcCanStageBsWallSupply(site, territory);
+		{
+			string hostClass = "BSBB_FOUND4_T1";
+			if (pieceType == "BSBB_DOOR1_T1")
+				hostClass = "BSBB_WALLDOOR_PLK";
+			approved = SgcCanStageBsWallSupply(site, territory, hostClass);
+		}
 		else
 			approved = SgcCanStageBsSupply(site, territory, floor, cmd.target);
 		SgcBsPlacementIdentity.s_Pilot = null;
@@ -6915,25 +6935,34 @@ class IsuBridge
 		SgcBsPlacementIdentity.s_Owner = "";
 	}
 
-	private void SgcPlaceBsWall(IsuCommand cmd, bool window)
+	private void SgcPlaceBsWall(IsuCommand cmd, string kind)
 	{
 		if (!NpcReadyOnFoot())
 			return;
 		SgcBsPlacementIdentity.s_Pilot = m_Npc;
 		SgcBsPlacementIdentity.s_Owner = m_Npc.SgcTerritoryOwnerID();
-		SgcPlaceBsWallOwned(cmd, window);
+		SgcPlaceBsWallOwned(cmd, kind);
 		SgcBsPlacementIdentity.s_Pilot = null;
 		SgcBsPlacementIdentity.s_Owner = "";
 	}
 
-	private void SgcPlaceBsWallOwned(IsuCommand cmd, bool window)
+	private void SgcPlaceBsWallOwned(IsuCommand cmd, string kind)
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
 		string owner = m_Npc.SgcTerritoryOwnerID();
-		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0 || cmd.text != "North")
+		string receiverName = "North";
+		string maleName = "Bottom";
+		string hostClass = "BSBB_FOUND4_T1";
+		if (kind == "door")
 		{
-			m_CmdDetail = "Clan wall placement requires a nearby builder and the verified North floor socket";
+			receiverName = "Door";
+			maleName = "Door";
+			hostClass = "BSBB_WALLDOOR_PLK";
+		}
+		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0 || cmd.text != receiverName)
+		{
+			m_CmdDetail = "Clan construction requires a nearby builder and the supported host socket";
 			return;
 		}
 
@@ -6948,11 +6977,23 @@ class IsuBridge
 		string expected = "BSBB_WALL4_FR";
 		string finished = "BSBB_WALL4_PLK";
 		string holo = "BSBB_WALL4_HOLO";
-		if (window)
+		if (kind == "window")
 		{
 			expected = "BSBB_WALLWIN_FR";
 			finished = "BSBB_WALLWIN_PLK";
 			holo = "BSBB_WALLWIN_HOLO";
+		}
+		else if (kind == "doorway")
+		{
+			expected = "BSBB_WALLDOOR_FR";
+			finished = "BSBB_WALLDOOR_PLK";
+			holo = "BSBB_WALLDOOR_HOLO";
+		}
+		else if (kind == "door")
+		{
+			expected = "BSBB_DOOR1_T1";
+			finished = expected;
+			holo = "BSBB_DOOR1_HOLO";
 		}
 
 		array<Object> objects = new array<Object>();
@@ -6962,15 +7003,18 @@ class IsuBridge
 		foreach (Object object : objects)
 		{
 			BSBB_Base candidate = BSBB_Base.Cast(object);
-			if (candidate && candidate.GetType() == "BSBB_FOUND4_T1" && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
+			if (candidate && candidate.GetType() == hostClass && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
 			{
+				vector candidatePosition = candidate.GetPosition();
+				if (kind == "door" && Math.AbsFloat(candidatePosition[1] - site[1]) > 0.35)
+					continue;
 				host = candidate;
 				break;
 			}
 		}
 		if (!host)
 		{
-			m_CmdDetail = "Native wall placement requires an owned finished clan floor";
+			m_CmdDetail = "Native snap placement requires the owned finished host";
 			return;
 		}
 
@@ -6981,11 +7025,11 @@ class IsuBridge
 			m_CmdDetail = "Native wall and floor socket metadata is unavailable";
 			return;
 		}
-		BSBB_Socket receiver = hostInfo.Socket("North");
-		BSBB_Socket male = pieceInfo.Socket("Bottom");
-		if (!receiver || !male || !receiver.IsReceiver() || !receiver.Accepts(holo, "Bottom") || !male.m_Male)
+		BSBB_Socket receiver = hostInfo.Socket(receiverName);
+		BSBB_Socket male = pieceInfo.Socket(maleName);
+		if (!receiver || !male || !receiver.IsReceiver() || !receiver.Accepts(holo, maleName) || !male.m_Male)
 		{
-			m_CmdDetail = "The finished floor does not expose the verified North wall socket";
+			m_CmdDetail = "The finished host does not expose the required compatible snap socket";
 			return;
 		}
 		BSBB_Pose preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
@@ -7010,7 +7054,10 @@ class IsuBridge
 			BSBB_Base existing = BSBB_Base.Cast(nearby);
 			if (existing && (existing.GetType() == expected || existing.GetType() == finished) && Dist2D(existing.GetPosition(), preview.m_Pos) <= 0.35 && SgcCanUseBsPiece(existing, territory, false))
 			{
-				SgcNoteBsWallBuildPose(existing, host, "North", "Bottom");
+				vector existingPosition = existing.GetPosition();
+				if (Math.AbsFloat(existingPosition[1] - preview.m_Pos[1]) > 0.25)
+					continue;
+				SgcNoteBsWallBuildPose(existing, host, receiverName, maleName);
 				m_CmdStatus = "done";
 				m_CmdDetail = "Already connected native " + existing.GetType();
 				return;
@@ -7093,23 +7140,23 @@ class IsuBridge
 		}
 		if (!SgcCanUseBsPiece(piece, territory, false) || !SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
 			return;
-		SgcNoteBsWallBuildPose(piece, host, "North", "Bottom");
+		SgcNoteBsWallBuildPose(piece, host, receiverName, maleName);
 		m_CmdStatus = "done";
 		m_CmdDetail = "Placed native " + piece.GetType() + " at " + piece.GetPosition();
 	}
 
-	private void SgcFinishBsWall(IsuCommand cmd, bool window)
+	private void SgcFinishBsWall(IsuCommand cmd, string kind)
 	{
 		if (!NpcReadyOnFoot())
 			return;
 		SgcBsPlacementIdentity.s_Pilot = m_Npc;
 		SgcBsPlacementIdentity.s_Owner = m_Npc.SgcTerritoryOwnerID();
-		SgcFinishBsWallOwned(cmd, window);
+		SgcFinishBsWallOwned(cmd, kind);
 		SgcBsPlacementIdentity.s_Pilot = null;
 		SgcBsPlacementIdentity.s_Owner = "";
 	}
 
-	private void SgcFinishBsWallOwned(IsuCommand cmd, bool window)
+	private void SgcFinishBsWallOwned(IsuCommand cmd, string kind)
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
@@ -7144,12 +7191,15 @@ class IsuBridge
 
 		string frameClass = "BSBB_WALL4_FR";
 		string finishedClass = "BSBB_WALL4_PLK";
-		string doneDetail = "Native BS wall upgrade completed";
-		if (window)
+		if (kind == "window")
 		{
 			frameClass = "BSBB_WALLWIN_FR";
 			finishedClass = "BSBB_WALLWIN_PLK";
-			doneDetail = "Native BS window upgrade completed";
+		}
+		else if (kind == "doorway")
+		{
+			frameClass = "BSBB_WALLDOOR_FR";
+			finishedClass = "BSBB_WALLDOOR_PLK";
 		}
 		BSBB_Base frame;
 		BSBB_Base finished;
@@ -7187,10 +7237,7 @@ class IsuBridge
 		{
 			SgcNoteBsWallBuildPose(finished, host, "North", "Bottom");
 			m_CmdStatus = "done";
-			if (window)
-				m_CmdDetail = "Owned window is finished";
-			else
-				m_CmdDetail = "Owned wall is finished";
+			m_CmdDetail = "Owned " + kind + " is finished";
 			return;
 		}
 		if (!frame)
@@ -7278,10 +7325,81 @@ class IsuBridge
 				return;
 			SgcNoteBsWallBuildPose(upgradedPiece, host, "North", "Bottom");
 			m_CmdStatus = "done";
-			m_CmdDetail = doneDetail;
+			m_CmdDetail = "Native BS " + kind + " upgrade completed";
 			return;
 		}
 		m_CmdDetail = "Native BS wall upgrade outcome unconfirmed";
+	}
+
+	private void SgcOperateBsDoor(IsuCommand cmd, bool open)
+	{
+		if (!NpcReadyOnFoot())
+			return;
+		m_CmdStatus = "failed";
+		vector site = ResolvePos(cmd);
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 2.25)
+		{
+			m_CmdDetail = "Door operation requires a nearby clan survivor out of combat";
+			return;
+		}
+		BSBB_Territory territory = BSBB_Territory.Get();
+		array<Object> objects = new array<Object>();
+		array<CargoBase> cargos = new array<CargoBase>();
+		GetGame().GetObjectsAtPosition3D(site, 1.0, objects, cargos);
+		foreach (Object object : objects)
+		{
+			BSBB_DoorBase door = BSBB_DoorBase.Cast(object);
+			if (!door || door.GetType() != "BSBB_DOOR1_T1" || door.BSBB_Owner() != owner || vector.Distance(site, door.GetPosition()) > 0.35)
+				continue;
+			SgcBsPlacementIdentity.s_Pilot = m_Npc;
+			SgcBsPlacementIdentity.s_Owner = owner;
+			SgcOperateOwnedBsDoor(door, territory, open);
+			SgcBsPlacementIdentity.s_Pilot = null;
+			SgcBsPlacementIdentity.s_Owner = "";
+			return;
+		}
+		m_CmdDetail = "No matching clan-owned door at the requested position";
+	}
+
+	private void SgcOperateOwnedBsDoor(BSBB_DoorBase door, BSBB_Territory territory, bool open)
+	{
+		if (!SgcCanUseBsPiece(door, territory, false) || (open && !door.BSBB_CanOpen(m_Npc)))
+		{
+			m_CmdDetail = "Native BS door permission denied";
+			return;
+		}
+		if (open != door.BSBB_IsOpened())
+		{
+			string reason;
+			if (open)
+				reason = door.BSBB_ReasonNoOpen();
+			else
+				reason = door.BSBB_ReasonNoClose();
+			if (reason != "")
+			{
+				m_CmdDetail = "Native BS door operation denied: " + reason;
+				return;
+			}
+			if (open)
+			{
+				door.BSBB_Open();
+				BSBB_CodelockServer.ToOpen(door, m_Npc);
+			}
+			else
+				door.BSBB_Close();
+		}
+		if (door.BSBB_IsOpened() != open)
+		{
+			m_CmdDetail = "Native BS door state change unconfirmed";
+			return;
+		}
+		SgcNoteBsBuildPose(door);
+		m_CmdStatus = "done";
+		if (open)
+			m_CmdDetail = "Native clan door is open";
+		else
+			m_CmdDetail = "Native clan door is closed";
 	}
 
 	private void SgcPlaceBsPieceOwned(IsuCommand cmd, bool headquarters)
