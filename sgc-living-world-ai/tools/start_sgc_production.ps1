@@ -40,16 +40,19 @@ $fallbackExe = Join-Path $project 'tools\llama-bin\sgc\llama-server.exe'
 $primaryLauncher = Join-Path $project 'tools\start_sgc_primary.ps1'
 $fallbackLauncher = Join-Path $project 'tools\start_sgc_fallback.ps1'
 $observerScript = Join-Path $project 'tools\sgc_observer.mjs'
-$plannerScript = Join-Path $project 'tools\sgc_world_population.mjs'
+$plannerRoot = Join-Path $serverRoot 'sgc-perf05-runtime-5d1d745a'
+$plannerManifest = Join-Path $plannerRoot 'runtime-manifest.json'
+$plannerScript = Join-Path $plannerRoot 'tools\sgc_world_population.mjs'
 $queryScript = Join-Path $project 'build\sgc-performance-261126\query-players.mjs'
-$registryPath = Join-Path $project 'arena\sgc-agent-registry.json'
-$reasoningPath = Join-Path $project 'arena\sgc-reasoning.json'
+$registryPath = Join-Path $plannerRoot 'arena\sgc-agent-registry.json'
+$reasoningPath = Join-Path $plannerRoot 'arena\sgc-reasoning.json'
 $managerStartupDeadline = [DateTime]::MinValue
 $reviewedHashes = @{
     StartDayZ = 'C4FAF749335AE7245DE9910DAD84B9412BE95BC3B307E59C182601E2F09B6057'
     ServerManager = 'C00938A05BF07EF4909BB843A70E5EEBD79E420E2AC5B469B881A323E557540E'
     ServerConfig = '67DCE1DF82DC0FE72F7DF54818C2D4BFAC0345A7E0324EDCBBF10906D1897C53'
-    InstalledPbo = '667D3049EACBAE718D89BD28E85600137BF96BF949352BA00B2A54F90499A76B'
+    InstalledPbo = '5D1D745A35B050A24D722AD9A5B464BFDF063D08DB156FDB44E3D40D52DDD62A'
+    PlannerManifest = 'D949C59C26721624F584D7E3A9C7976544A53240F0B53E2607BE3EEB5A3F9E7B'
 }
 $slots = @('viktor', 'birgit', 'hanna') + @(1..27 | ForEach-Object { 'sgcworld{0:D2}' -f $_ })
 
@@ -76,11 +79,21 @@ function Assert-ReviewedInstallation {
         @{ Name = 'ServerManager'; Path = $manager },
         @{ Name = 'ServerConfig'; Path = $serverConfig },
         @{ Name = 'InstalledPbo'; Path = $installedPbo }
+        @{ Name = 'PlannerManifest'; Path = $plannerManifest }
     )
     foreach ($check in $checks) {
         $actual = Get-Hash $check.Path
         if ($actual -ne $reviewedHashes[$check.Name]) {
             throw "$($check.Name) differs from the reviewed production artifact. Refusing startup."
+        }
+    }
+    $manifest = Get-Content -LiteralPath $plannerManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($manifest.target -ne 30 -or $manifest.anchors -ne 3 -or $manifest.managed -ne 27) {
+        throw 'The planner runtime does not match the reviewed roster.'
+    }
+    foreach ($record in $manifest.sha256.PSObject.Properties) {
+        if ((Get-Hash (Join-Path $plannerRoot $record.Name)) -ne $record.Value) {
+            throw ('The reviewed planner runtime differs on disk: ' + $record.Name)
         }
     }
     if (!(Test-Path -LiteralPath $serverExe -PathType Leaf)) {
@@ -220,15 +233,22 @@ function Get-ModelStatus([string]$Endpoint, [string]$ExpectedModel, [string]$Exp
 
 function Get-ConfiguredModelRoutes {
     $settings = Get-Content -LiteralPath $reasoningPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($settings.version -ne 1 -or $settings.mode -ne 'hybrid' -or
+    if ($settings.version -ne 1 -or $settings.mode -notin @('local','hybrid') -or
         $settings.primary.model -ne 'sgc-qwen3-8b' -or $settings.primary.url -ne 'http://127.0.0.1:8088' -or
         $settings.fallback.model -ne 'sgc-local' -or $settings.fallback.url -ne 'http://127.0.0.1:8080') {
-        throw 'The configured hybrid Qwen primary/fallback route differs from the reviewed setup.'
+        throw 'The deployed Qwen settings differ from the reviewed setup.'
     }
     return [pscustomobject]@{
+        Mode = $settings.mode
         Primary = [pscustomobject]@{ Endpoint = $settings.primary.url; Model = $settings.primary.model; Executable = $primaryExe }
         Fallback = [pscustomobject]@{ Endpoint = $settings.fallback.url; Model = $settings.fallback.model; Executable = $fallbackExe }
     }
+}
+
+function Get-PrimaryModelStatus($Routes) {
+    $status = Get-ModelStatus $Routes.Primary.Endpoint $Routes.Primary.Model $Routes.Primary.Executable
+    $status | Add-Member -NotePropertyName Required -NotePropertyValue ($Routes.Mode -eq 'hybrid')
+    return $status
 }
 
 function Get-BridgeState([string]$Slot) {
@@ -461,7 +481,7 @@ function Assert-StartupPreflight($Inventory, $Routes, $Primary, $Fallback, $Obse
     if (!$Inventory.ProductionServers.Count -and !$Inventory.Managers.Count -and !$AuthorizeProductionStart) {
         throw 'Production is offline. Pass AuthorizeProductionStart only after separate owner authorization.'
     }
-    if (!$Primary.Healthy -or !$Fallback.Healthy) {
+    if (($Primary.Required -and !$Primary.Healthy) -or !$Fallback.Healthy) {
         if (!$AuthorizeInferenceStartup) {
             throw 'A configured Qwen route is unhealthy and inference startup is not authorized; production was not started.'
         }
@@ -474,7 +494,7 @@ function Assert-StartupPreflight($Inventory, $Routes, $Primary, $Fallback, $Obse
                 throw ('Fallback startup preflight refused: ' + (@($check.Blockers) -join '; '))
             }
         }
-        if (!$Primary.Healthy) {
+        if ($Primary.Required -and !$Primary.Healthy) {
             if ($Primary.Listener -or $Primary.ProcessCount -gt 0) {
                 throw 'Primary process or port exists but is unhealthy; refusing a duplicate.'
             }
@@ -515,9 +535,9 @@ function Assert-StartupPreflight($Inventory, $Routes, $Primary, $Fallback, $Obse
 
 function Ensure-Inference($Routes) {
     $fallback = Get-ModelStatus $Routes.Fallback.Endpoint $Routes.Fallback.Model $Routes.Fallback.Executable
-    $primary = Get-ModelStatus $Routes.Primary.Endpoint $Routes.Primary.Model $Routes.Primary.Executable
-    if ((!$fallback.Healthy -or !$primary.Healthy) -and !$AuthorizeInferenceStartup) {
-        throw 'Both configured Qwen routes must be healthy before population recovery. AuthorizeInferenceStartup is required to start a missing route.'
+    $primary = Get-PrimaryModelStatus $Routes
+    if ((!$fallback.Healthy -or ($primary.Required -and !$primary.Healthy)) -and !$AuthorizeInferenceStartup) {
+        throw 'A required Qwen route is unhealthy. AuthorizeInferenceStartup is required to start a missing route.'
     }
     if (!$fallback.Healthy) {
         if ($fallback.Listener -or $fallback.ProcessCount -gt 0) {
@@ -530,7 +550,7 @@ function Ensure-Inference($Routes) {
         $null = & $fallbackLauncher
         $fallback = Get-ModelStatus $Routes.Fallback.Endpoint $Routes.Fallback.Model $Routes.Fallback.Executable
     }
-    if (!$primary.Healthy) {
+    if ($primary.Required -and !$primary.Healthy) {
         if ($primary.Listener -or $primary.ProcessCount -gt 0) {
             throw 'Primary port is occupied by an unhealthy or unexpected service; refusing to replace it.'
         }
@@ -539,13 +559,13 @@ function Ensure-Inference($Routes) {
             throw ('Primary startup preflight refused: ' + (@($check.Blockers) -join '; '))
         }
         $null = & $primaryLauncher -Slots 2
-        $primary = Get-ModelStatus $Routes.Primary.Endpoint $Routes.Primary.Model $Routes.Primary.Executable
+        $primary = Get-PrimaryModelStatus $Routes
     }
-    if (!$fallback.Healthy -or !$primary.Healthy) {
-        throw 'The configured primary and fallback routes did not both pass health and model identity checks.'
+    if (!$fallback.Healthy -or ($primary.Required -and !$primary.Healthy)) {
+        throw 'A required Qwen route failed a health or model identity check.'
     }
     return [pscustomobject]@{
-        Mode = 'hybrid'
+        Mode = $Routes.Mode
         Primary = $primary
         Fallback = $fallback
     }
@@ -605,7 +625,10 @@ function Ensure-Planner($Inventory) {
     if (!$AuthorizeSurvivorRecovery) {
         throw 'The planner is not running. AuthorizeSurvivorRecovery is required to start target-30 persistent recovery.'
     }
-    $null = Start-Process -FilePath $node -ArgumentList ('"' + $plannerScript + '" --apply --target=30') -WorkingDirectory $project -PassThru
+    if ($env:SGC_REASONING_MODE -and $env:SGC_REASONING_MODE -cne (Get-ConfiguredModelRoutes).Mode) {
+        throw 'SGC_REASONING_MODE would override the reviewed planner configuration.'
+    }
+    $null = Start-Process -FilePath $node -ArgumentList ('"' + $plannerScript + '" --apply --target=30') -WorkingDirectory $plannerRoot -WindowStyle Hidden -PassThru
     Start-Sleep -Seconds 2
     $after = Get-ProcessInventory
     if ($after.Planners.Count -ne 1 -or $after.Planners[0].CommandLine -notmatch [regex]::Escape($plannerScript) -or
@@ -711,7 +734,7 @@ function Invoke-SgcProductionController {
     $processInventory = Get-ProcessInventory
     $processConflicts = @(Get-ProcessConflicts $processInventory)
     $fallbackStatus = Get-ModelStatus $routes.Fallback.Endpoint $routes.Fallback.Model $routes.Fallback.Executable
-    $primaryStatus = Get-ModelStatus $routes.Primary.Endpoint $routes.Primary.Model $routes.Primary.Executable
+    $primaryStatus = Get-PrimaryModelStatus $routes
     $observerStatus = Get-ObserverStatus
     $bridgeInventory = Get-BridgeInventory $identityMap
     $plannerStatus = @($processInventory.Planners | ForEach-Object {
@@ -745,10 +768,11 @@ function Invoke-SgcProductionController {
                 ServerManagerSHA256 = $reviewedHashes.ServerManager
                 ServerConfigSHA256 = $reviewedHashes.ServerConfig
                 InstalledPboSHA256 = $reviewedHashes.InstalledPbo
+                PlannerManifestSHA256 = $reviewedHashes.PlannerManifest
                 Target = 30
                 Mission = 'empty.deerisle'
             }
-            Inference = [pscustomobject]@{ Mode = 'hybrid'; Primary = $primaryStatus; Fallback = $fallbackStatus }
+            Inference = [pscustomobject]@{ Mode = $routes.Mode; Primary = $primaryStatus; Fallback = $fallbackStatus }
             Observer = [pscustomobject]@{
                 Healthy = $observerStatus.Healthy
                 Listener = $observerStatus.Listener

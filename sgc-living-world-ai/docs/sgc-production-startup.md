@@ -18,7 +18,8 @@ The reviewed on-disk hashes are:
 | Production `StartDayZ.bat` | `C4FAF749335AE7245DE9910DAD84B9412BE95BC3B307E59C182601E2F09B6057` |
 | Production `ServerManager.ps1` | `C00938A05BF07EF4909BB843A70E5EEBD79E420E2AC5B469B881A323E557540E` |
 | Production `serverDZ.cfg` | `67DCE1DF82DC0FE72F7DF54818C2D4BFAC0345A7E0324EDCBBF10906D1897C53` |
-| Installed `@IsuSurvivor\addons\IsuSurvivor.pbo` | `667D3049EACBAE718D89BD28E85600137BF96BF949352BA00B2A54F90499A76B` |
+| Installed `@IsuSurvivor\addons\IsuSurvivor.pbo` | `5D1D745A35B050A24D722AD9A5B464BFDF063D08DB156FDB44E3D40D52DDD62A` |
+| Planner runtime manifest | `D949C59C26721624F584D7E3A9C7976544A53240F0B53E2607BE3EEB5A3F9E7B` |
 
 These are reviewed identities, not instructions to replace files. The controller refuses a mismatch until the new configuration/package has been separately reviewed and its expected hash deliberately updated.
 
@@ -28,7 +29,7 @@ Do not substitute a launcher from `dayz_server_repo` or the GitHub configuration
 
 ## Controller safety gates
 
-`tools\start_sgc_production.ps1` is read-only by default. It validates the reviewed production hashes, mission/ports/mod identifier, the 30 stable survivor profile identities, and the hybrid inference configuration. It never deploys a package, edits server configuration, or resets profiles/storage. During an authorized controller run it holds an ephemeral Windows `Local\SGCProductionStartup` mutex so concurrent invocations cannot start duplicate services; this is not a shared development-checkout lock.
+`tools\start_sgc_production.ps1` is read-only by default. It validates the reviewed production hashes, the mission and ports, the 30 stable survivor identities, and the deployed planner configuration. The planner runtime is the sibling directory `sgc-perf05-runtime-5d1d745a`. The controller verifies its manifest and checks the hash of each listed script and configuration file. It never deploys a package, edits server configuration, or resets profiles or storage. Authorized controller runs hold the Windows `Local\SGCProductionStartup` mutex to prevent duplicate services.
 
 From the editable checkout root, check the environment without starting services:
 
@@ -63,7 +64,7 @@ After separate authorization, the complete sequence is:
     -ObservationIntervalSeconds 30
 ```
 
-If production is already running, omit `-AuthorizeProductionStart`; the controller reuses the single verified process. Before reuse, it checks that the process command line contains the reviewed config, ports, profile path, full mod order, and `@IsuSurvivor` server-mod list. It waits for the production game port, a successful read-only player query, and advancing fresh bridge heartbeats from Viktor, Birgit, and Hanna. It then verifies or starts the configured Qwen 2.5 0.5B fallback (`sgc-local`, port 8080) and Qwen 3 8B primary (`sgc-qwen3-8b`, port 8088), the loopback observer (8790), and the planner with `--apply --target=30`. It never substitutes GPT-OSS 20B.
+If production is already running, omit `-AuthorizeProductionStart`. The controller verifies the existing process command line against the reviewed config, ports, profile path, full mod order and server mods. It waits for a successful read-only player query and advancing bridge heartbeats from Viktor, Birgit and Hanna. The current release uses local routing with Qwen 2.5 0.5B (`sgc-local`, port 8080). If inference startup is authorized, the controller starts only the required route. The diagnostic output reports whether the 8B primary is present on port 8088. The observer uses port 8790 and the deployed planner runs with `--apply --target=30`.
 
 The controller reuses a single planner only when its arguments identify target 30 and `--apply`. An existing planner with a relative script path does not prove which checkout it runs from. Verify that process independently before passing `-ConfirmExistingPlannerPid <PID>` with `-AuthorizeSurvivorRecovery`; otherwise the controller refuses to start a duplicate. More than one planner, an unexpected target, or an unexpected listener is a hard refusal.
 
@@ -81,8 +82,6 @@ For a normal operation, retain the final controller JSON and the corresponding s
 
 ## Read-only verification recorded
 
-On 29 November 2026, the production server and production manager were not running. The production package/configuration hashes matched the table above. Both configured Qwen endpoints returned healthy responses and exposed their exact configured model aliases. The primary launcher's `-Check` reported its port as occupied because the healthy primary was already running; that is a launch refusal, not evidence that the endpoint was unavailable. The observer listener responded, but its 26 records and the 30 expected bridge snapshots were stale. The expected slots had 26 stale alive/spawned snapshots and 4 stale deceased snapshots; none were fresh, so these values do not establish current alive/deceased lifecycle states. A single target-30 apply planner was present with a relative script path and could not be tied to a checkout from its command line. No production recovery was attempted.
-
-The read-only process check also found nine long-lived `StartDayZ.bat` command shells with no matching manager child, server, or diagnostic process. They date from 26 November and are not stopped by this controller. Their state must be reviewed by the owner before any production start; the controller reports the conflict and refuses to launch another wrapper. The stale files are not proof of missing survivors, and the observer's current `active: 0` is not a live population measurement while all bridge snapshots are stale. Re-run check-only and the authorized live observation sequence after the wrapper conflict is resolved and production startup is separately approved.
+The read-only controller verified the authorized 29 November recovery release with one running production server, one manager and one launcher. It matched the active target-30 planner to the pinned runtime and verified the local Qwen 0.5B process. Port 8088 had no listener. Thirty snapshots belonged to the current process, with 29 living spawned survivors and one unspawned slot held for native review. The read-only regression kept the same server, package and launcher artifacts and rejected a concurrent controller. A subsequent authorized startup using this updated controller remains untested.
 
 On 29 November 2026 the exact isolated recovery fixture passed across three engine processes. The fixture blocked writes to group.bin, observed the retained guard and verified the locked archive bytes, then released the lock and confirmed a successful checkpoint. The follow-up cold restore preserved one living survivor, its equipment and inventory, position, health, energy, water, and the assigned clan. A repeat restore was refused. The locked member-archive case and the full live roster remain separate checks.

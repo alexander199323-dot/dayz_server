@@ -50,6 +50,24 @@ if ($offline.Current.Snapshots -ne 0 -or $offline.Historical.Snapshots -ne $snap
     throw 'Snapshots should stay historical when the native server epoch is unknown.'
 }
 
+$inferenceFunction = $controllerAst.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Ensure-Inference'
+}, $false)
+& {
+    param($definition)
+    . ([scriptblock]::Create($definition))
+    function Get-ModelStatus { [pscustomobject]@{ Healthy = $true } }
+    function Get-PrimaryModelStatus { [pscustomobject]@{ Required = $false; Healthy = $false; Listener = $false } }
+    $primaryLauncher = { throw 'Local mode tried to start the optional primary.' }
+    $AuthorizeInferenceStartup = $true
+    $routes = [pscustomobject]@{ Mode = 'local'; Fallback = [pscustomobject]@{ Endpoint = 'http://127.0.0.1:8080' } }
+    $status = Ensure-Inference $routes
+    if ($status.Mode -ne 'local' -or !$status.Fallback.Healthy -or $status.Primary.Required) {
+        throw 'Local mode could not proceed with only the required healthy model.'
+    }
+} $inferenceFunction.Extent.Text
+
 $json = & $controller -CheckOnly -ProjectRoot $project
 $result = ($json -join "`n") | ConvertFrom-Json
 if ($result.Mode -ne 'check-only' -or !$result.NoProductionActionTaken) {
@@ -62,11 +80,19 @@ if ($null -eq $result.SnapshotInventory.Current -or $null -eq $result.SnapshotIn
     $result.SnapshotInventory.Current.Snapshots + $result.SnapshotInventory.Historical.Snapshots -ne $result.SnapshotInventory.Present) {
     throw 'CheckOnly did not partition all saved roster snapshots.'
 }
-if (!$result.Inference.Primary.Healthy -or $result.Inference.Primary.Model -ne 'sgc-qwen3-8b' -or
-    $result.Inference.Primary.ProcessCount -ne 1 -or
+if ($result.Inference.Mode -ne 'local' -or $result.Inference.Primary.Required -or
+    $result.Inference.Primary.Listener -or $result.Inference.Primary.ProcessCount -ne 0 -or
     !$result.Inference.Fallback.Healthy -or $result.Inference.Fallback.Model -ne 'sgc-local' -or
     $result.Inference.Fallback.ProcessCount -ne 1) {
-    throw 'CheckOnly did not uniquely match both healthy Qwen routes to their configured model processes.'
+    throw 'CheckOnly did not match the reviewed local Qwen route.'
+}
+if ($result.Planner.Count -gt 1 -or @($result.Planner | Where-Object {
+    !$_.Target30 -or !$_.Apply -or !$_.AbsoluteScriptPath -or $_.ConfirmationRequired
+}).Count) {
+    throw 'CheckOnly did not recognize the pinned target-30 planner process.'
+}
+if ($result.Installation.InstalledPboSHA256 -ne $beforePbo -or !$result.Installation.PlannerManifestSHA256) {
+    throw 'CheckOnly did not report the verified installed release and planner manifest.'
 }
 if ((Get-FileHash -LiteralPath $pbo -Algorithm SHA256).Hash -ne $beforePbo -or
     (Get-FileHash -LiteralPath $manager -Algorithm SHA256).Hash -ne $beforeManager -or
@@ -108,6 +134,7 @@ try {
     ProductionActionTaken = $false
     ConcurrentControllerRejected = $true
     SnapshotLifecyclePartitionVerified = $true
+    LocalInferenceStartupPolicyVerified = $true
     ExistingProcessConflictsReported = @($result.Production.ProcessConflicts).Count
     InstalledPboUnchanged = $true
 } | ConvertTo-Json -Compress
