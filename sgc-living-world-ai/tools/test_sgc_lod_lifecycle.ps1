@@ -2,17 +2,23 @@ param(
     [string]$StageManifest = (Join-Path $PSScriptRoot '../build/sgc-perf-release-261127/candidate.json'),
     [ValidateRange(133,199)][int]$Instance = 133,
     [string[]]$AdditionalGameProcess = @('RustClient'),
-    [switch]$Run
+    [switch]$ColdRestart,
+    [switch]$Run,
+    [switch]$OfflineMaintenance,
+    [switch]$ConfirmProductionOffline
 )
 
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $serverRoot = (Resolve-Path (Join-Path $project '..')).Path
 $build = Join-Path $project 'build'
+$offlineGuard = Join-Path $project 'tools/sgc_offline_maintenance.ps1'
+$null = . $offlineGuard
 $terrain = (Resolve-Path (Join-Path $build 'sgc-native-test-terrain-261127/@SgcTestTerrain')).Path
 $diagPath = (Resolve-Path (Join-Path $serverRoot '../DayZ/DayZDiag_x64.exe')).Path
 $guard = (Resolve-Path (Join-Path $build 'sgc-lod-261127/diagnostic-budget.ps1')).Path
-$query = (Resolve-Path (Join-Path $build 'sgc-performance-261126/query-players.mjs')).Path
+$query = Join-Path $build 'sgc-performance-261126/query-players.mjs'
+if (!$OfflineMaintenance) { $query = (Resolve-Path -LiteralPath $query).Path }
 $spec = Get-Content -LiteralPath $StageManifest -Raw | ConvertFrom-Json
 $candidate = (Get-Item -LiteralPath $spec.Path).FullName
 $resolvedBuild = (Resolve-Path -LiteralPath $build).Path
@@ -26,9 +32,18 @@ $dependencies = foreach ($folder in '@CF','@Dabs Framework','@DayZ-Expansion-Bun
     (Resolve-Path -LiteralPath (Join-Path $serverRoot $folder)).Path
 }
 $mods = (@($dependencies) + @($terrain)) -join ';'
-$live = @(Get-Process DayZServer_x64 | Where-Object Path -eq (Join-Path $serverRoot 'DayZServer_x64.exe'))
-if ($live.Count -ne 1) { throw 'Expected one running production DayZ server.' }
-$livePid = $live[0].Id
+if ([bool]$OfflineMaintenance -ne [bool]$ConfirmProductionOffline) {
+    throw 'Pass both -OfflineMaintenance and -ConfirmProductionOffline to use offline maintenance mode.'
+}
+$livePid = $null
+$liveStarted = $null
+if (!$OfflineMaintenance) {
+    $live = @(Get-Process DayZServer_x64 | Where-Object Path -eq (Join-Path $serverRoot 'DayZServer_x64.exe'))
+    if ($live.Count -ne 1) { throw 'Expected one running production DayZ server.' }
+    $livePid = $live[0].Id
+    $liveStarted = $live[0].StartTime
+}
+$script:offlineSafety = $null
 $lastSafetyCheck = [DateTime]::MinValue
 $gameProcesses = @('DayZ_x64') + @($AdditionalGameProcess | Where-Object { $_ })
 
@@ -39,20 +54,44 @@ function Assert-NoGameClient {
 
 function Assert-Host([int]$MinimumMiB) {
     Assert-NoGameClient
-    if (!(Get-Process -Id $livePid -ErrorAction SilentlyContinue)) { throw 'The production DayZ process changed.' }
-    $players = & node $query
-    if ($LASTEXITCODE -or [string]$players -ne '0') { throw 'Production is occupied or its game query is unavailable.' }
+    if ($OfflineMaintenance) {
+        $verifyStable = !$script:offlineSafety
+        $safety = Assert-SgcOfflineMaintenance -ServerRoot $serverRoot -OwnerConfirmed:$ConfirmProductionOffline -VerifyStable:$verifyStable
+        if ($script:offlineSafety -and
+            (($script:offlineSafety.idleLauncherShellPids -join ',') -ne ($safety.idleLauncherShellPids -join ','))) {
+            throw 'Offline maintenance refused: the StartDayZ.bat process set changed during the fixture.'
+        }
+        $script:offlineSafety = $safety
+    } else {
+        $production = Get-Process -Id $livePid -ErrorAction SilentlyContinue
+        if (!$production -or $production.StartTime -ne $liveStarted) { throw 'The production DayZ process changed.' }
+        $players = & node $query
+        if ($LASTEXITCODE -or [string]$players -ne '0') { throw 'Production is occupied or its game query is unavailable.' }
+    }
     $available = [int](Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes
     if ($available -lt $MinimumMiB) { throw "Host headroom is $available MiB. The isolated fixture requires $MinimumMiB MiB." }
     return $available
 }
 
+function Assert-DiagnosticIdle {
+    if (Get-Process DayZDiag_x64 -ErrorAction SilentlyContinue) { throw 'Another DayZ diagnostic is active.' }
+    if (Get-NetUDPEndpoint -LocalPort 27372,27375 -ErrorAction SilentlyContinue) { throw 'The isolated ports are already in use.' }
+}
+
 $available = Assert-Host 4950
 $cap = [Math]::Min(2500, $available - 2700)
-if (Get-Process DayZDiag_x64 -ErrorAction SilentlyContinue) { throw 'Another DayZ diagnostic is active.' }
-if (Get-NetUDPEndpoint -LocalPort 27372,27375 -ErrorAction SilentlyContinue) { throw 'The isolated ports are already in use.' }
+Assert-DiagnosticIdle
 if (!$Run) {
-    [pscustomobject]@{ready=$true;productionPid=$livePid;headroomMiB=$available;capMiB=$cap;stagedPackage=$spec.SHA256}
+    [pscustomobject]@{
+        ready=$true
+        mode=$(if ($OfflineMaintenance) { 'offline_maintenance' } else { 'production_online' })
+        productionPid=$livePid
+        productionQuery=$(if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' })
+        supervisor=$script:offlineSafety
+        headroomMiB=$available
+        capMiB=$cap
+        stagedPackage=$spec.SHA256
+    }
     return
 }
 
@@ -64,12 +103,17 @@ $storage = (New-Item -ItemType Directory -Path (Join-Path $root 'storage')).Full
 $bridge = (New-Item -ItemType Directory -Path (Join-Path $profile 'IsuSurvivor')).FullName
 $mission = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'mpmissions/sgcLifecycle.utes')).FullName
 $loadouts = (New-Item -ItemType Directory -Force -Path (Join-Path $profile 'ExpansionMod/Loadouts')).FullName
+$missionSettings = (New-Item -ItemType Directory -Force -Path (Join-Path $mission 'expansion/settings')).FullName
 $native = Join-Path $mission "storage_$Instance/expansion/ai/SGC_sgcworld01"
 $config = Join-Path $root 'serverDZ.cfg'
 $mailbox = Join-Path $bridge 'commands_sgcworld01.json'
 $snapshot = Join-Path $bridge 'state_sgcworld01.json'
 $phaseFile = Join-Path $bridge 'sgc-lod-lifecycle-phase.txt'
+$coldProbe = Join-Path $PSScriptRoot 'fixtures/sgc_roster_cold_probe.mjs'
 $utf8 = [Text.UTF8Encoding]::new($false)
+# Keep unrelated Expansion traders and patrols out of the isolated body-count control on both boots.
+[IO.File]::WriteAllText((Join-Path $missionSettings 'P2PMarketSettings.json'), '{"m_Version":3,"Enabled":0}', $utf8)
+[IO.File]::WriteAllText((Join-Path $missionSettings 'AIPatrolSettings.json'), '{"m_Version":32,"Enabled":0}', $utf8)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures/sgc_lod_lifecycle_init.c') -Destination (Join-Path $mission 'init.c')
 Copy-Item -LiteralPath (Join-Path $project 'mod/loadouts/IsuSurvivorLoadout.json') -Destination $loadouts
 [IO.File]::WriteAllText((Join-Path $bridge 'sgc-lod-lifecycle-test.txt'), 'isolated', $utf8)
@@ -92,13 +136,37 @@ $diagArgs = '-server -filePatching -port=27372 -ip=127.0.0.1 -cpuCount=2 -limitF
     ('"-profiles={0}" "-config={1}" "-storage={2}" "-mission={3}" "-mod={4}" "-serverMod={5}"' -f $profile,$config,$storage,$mission,$mods,$serverMod)
 $launch = @{
     FilePath=$diagPath; WorkingDirectory=$root; ArgumentList=$diagArgs; WindowStyle='Hidden'; PassThru=$true
-    RedirectStandardOutput=Join-Path $root 'engine.stdout.log'
-    RedirectStandardError=Join-Path $root 'engine.stderr.log'
 }
 . $guard
 $process = $null
 $job = $null
-$proof = [ordered]@{from=$at.ToString('o');run=$tag;stageSha256=$spec.SHA256;peakMiB=0;passed=$false;receipts=@();checks=@()}
+$priorLogs = @()
+$proof = [ordered]@{
+    from=$at.ToString('o');run=$tag;stageSha256=$spec.SHA256;peakMiB=0;passed=$false
+    coldRestart=[bool]$ColdRestart;boots=@();receipts=@();checks=@()
+    offlineMaintenance=[bool]$OfflineMaintenance;productionPid=$livePid
+    productionQuery=$(if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' })
+    offlineSafety=$script:offlineSafety
+}
+
+function Get-FixtureLog {
+    Get-ChildItem -LiteralPath $profile -Filter 'script_*.log' -File |
+        Where-Object Name -NotIn $priorLogs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+}
+
+function Start-FixtureEngine([string]$Boot) {
+    $headroom = Assert-Host 4950
+    Assert-DiagnosticIdle
+    if ((Get-FileHash -LiteralPath $candidate).Hash -ne $spec.SHA256) { throw 'The staged package changed.' }
+    $script:priorLogs = @(Get-ChildItem -LiteralPath $profile -Filter 'script_*.log' -File | Select-Object -ExpandProperty Name)
+    $launch.RedirectStandardOutput = Join-Path $root "$Boot.stdout.log"
+    $launch.RedirectStandardError = Join-Path $root "$Boot.stderr.log"
+    $script:process = Start-Process @launch
+    $proof.boots += [ordered]@{name=$Boot;pid=$process.Id;started=$process.StartTime.ToUniversalTime().ToString('o')}
+    $script:job = [SgcDiagnosticJob]::new($process.Handle,[uint64]([Math]::Min($cap, $headroom - 2700) * 1MB))
+    $process.PriorityClass = 'BelowNormal'
+    $script:lastSafetyCheck = [DateTime]::MinValue
+}
 
 function Assert-Fixture {
     Assert-NoGameClient
@@ -109,26 +177,28 @@ function Assert-Fixture {
         $null = Assert-Host 2500
         $script:lastSafetyCheck = [DateTime]::UtcNow
     }
-    $log = Get-ChildItem -LiteralPath $profile -Filter 'script_*.log' -File | Select-Object -First 1
-    if ($log -and (Select-String -LiteralPath $log.FullName -Pattern "Can.t compile .{0,20} script module!" -Quiet)) {
+    $log = Get-FixtureLog
+    if ($log -and (Select-String -LiteralPath $log.FullName -Pattern "Can.t compile (.{0,20} script module!|mission init script)" -Quiet)) {
         throw 'The isolated DayZ script compiler failed.'
     }
 }
 
-function Wait-FixturePhase([string]$Phase, [int]$Seconds = 18) {
-    if ($Phase -ne 'ready') {
-        $next = Join-Path $bridge ($Phase + '.phase.tmp')
-        [IO.File]::WriteAllText($next, $Phase, $utf8)
-        if ([IO.File]::Exists($phaseFile)) {
-            [IO.File]::Replace($next, $phaseFile, [NullString]::Value)
-        } else {
-            [IO.File]::Move($next, $phaseFile)
-        }
+function Set-FixturePhase([string]$Phase) {
+    $next = Join-Path $bridge ($Phase + '.phase.tmp')
+    [IO.File]::WriteAllText($next, $Phase, $utf8)
+    if ([IO.File]::Exists($phaseFile)) {
+        [IO.File]::Replace($next, $phaseFile, [NullString]::Value)
+    } else {
+        [IO.File]::Move($next, $phaseFile)
     }
+}
+
+function Wait-FixturePhase([string]$Phase, [int]$Seconds = 18) {
+    if ($Phase -ne 'ready') { Set-FixturePhase $Phase }
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
     while ([DateTime]::UtcNow -lt $until) {
         Assert-Fixture
-        $log = Get-ChildItem -LiteralPath $profile -Filter 'script_*.log' -File | Select-Object -First 1
+        $log = Get-FixtureLog
         if ($log) {
             $row = Select-String -LiteralPath $log.FullName -Pattern ('\[SgcLodLifecycle\] phase=' + $Phase + ' result=(?<status>pass|fail) detail=(?<detail>[a-z_]+)') | Select-Object -Last 1
             if ($row) {
@@ -147,7 +217,7 @@ function Invoke-LifecycleAction([string]$Action, [string]$Expected, [hashtable]$
     Assert-Fixture
     if (Test-Path -LiteralPath $mailbox) { throw 'The isolated fixture mailbox is occupied.' }
     $id = 'lod-lifecycle-' + [Guid]::NewGuid().ToString('N')
-    $command = @{id=$id;action=$Action;text='SGC lifecycle fixture';faction='civilian';count=1;x=0;y=0;z=0}
+    $command = @{id=$id;action=$Action;text='SGC lifecycle fixture';faction='civilian';target='sgc-fixture-clan';count=1;x=0;y=0;z=0}
     foreach ($key in $Fields.Keys) { $command[$key] = $Fields[$key] }
     $temp = Join-Path $bridge ($id + '.tmp')
     [IO.File]::WriteAllText($temp, (@{commands=@($command)} | ConvertTo-Json -Depth 4 -Compress), $utf8)
@@ -157,8 +227,16 @@ function Invoke-LifecycleAction([string]$Action, [string]$Expected, [hashtable]$
         Assert-Fixture
         try { $state = Get-Content -LiteralPath $snapshot -Raw | ConvertFrom-Json } catch { $state = $null }
         if ($state.command.id -eq $id -and $state.command.status -in @('done','failed')) {
-            $proof.receipts += @{action=$Action;status=$state.command.status;id=$id}
+            $proof.receipts += @{action=$Action;status=$state.command.status;id=$id;pid=$process.Id}
             if ($state.command.status -ne $Expected) { throw ('Unexpected receipt for ' + $Action + ': ' + $state.command.detail) }
+            if ($Action -in @('sgc_test_restore_survivor','sgc_restore_survivor') -and $Expected -eq 'done' -and
+                (!$state.npc.alive -or !$state.npc.spawned -or $state.npc.sgc_team -ne $command.target)) {
+                throw 'The successful restore receipt has no matching living slot and clan.'
+            }
+            if ($Action -eq 'sgc_restore_survivor' -and $Expected -eq 'done' -and
+                !(Test-Path -LiteralPath (Join-Path $bridge 'sgc-restore-attempted_sgcworld01.txt'))) {
+                throw 'The production restore did not persist its single-attempt guard.'
+            }
             return
         }
         Start-Sleep -Milliseconds 450
@@ -174,44 +252,144 @@ function Read-ArchiveSignature {
     }
 }
 
+function Wait-StableArchive([int]$StableSeconds = 2, [int]$TimeoutSeconds = 14) {
+    $last = @(Read-ArchiveSignature)
+    $stableSince = [DateTime]::UtcNow
+    $until = $stableSince.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $until) {
+        Assert-Fixture
+        Start-Sleep -Milliseconds 500
+        $current = @(Read-ArchiveSignature)
+        if (($current -join '|') -eq ($last -join '|')) {
+            if (([DateTime]::UtcNow - $stableSince).TotalSeconds -ge $StableSeconds) { return $current }
+        } else {
+            $last = $current
+            $stableSince = [DateTime]::UtcNow
+        }
+    }
+    throw 'The native archive did not remain stable after its checkpoint.'
+}
+
+function Restart-AfterCheckpoint {
+    Assert-Fixture
+    $oldStart = $process.StartTime.ToUniversalTime()
+    Set-FixturePhase 'exit'
+    if (!$process.WaitForExit(20000)) { throw 'The first isolated process did not exit after its shutdown request.' }
+    $proof.firstExitCode = $process.ExitCode
+    $exitLog = Get-FixtureLog
+    if (!$exitLog -or !(Select-String -LiteralPath $exitLog.FullName -Pattern 'phase=exit result=pass detail=isolated_shutdown_requested' -Quiet)) {
+        throw 'The isolated mission did not acknowledge the shutdown.'
+    }
+    $rpt = Join-Path $profile ('DayZDiag_x64_' + $exitLog.BaseName.Substring(7) + '.RPT')
+    $termination = Get-Content -LiteralPath $rpt -Tail 60 | Select-String -SimpleMatch '--- Termination successfully completed ---'
+    if (!$termination) { throw 'The diagnostic did not record completed engine shutdown.' }
+    $proof.checks += 'clean_fixture_shutdown'
+    $job.Dispose()
+    $script:job = $null
+    [IO.File]::Delete($phaseFile)
+    [IO.File]::Delete((Join-Path $bridge 'sgc-persistence-test.txt'))
+    $proof.checks += 'test_restore_marker_removed'
+
+    $priorFile = Get-Item -LiteralPath $snapshot
+    $priorHash = (Get-FileHash -LiteralPath $snapshot).Hash
+    $priorWritten = $priorFile.LastWriteTimeUtc
+    $anchorPath = Join-Path $bridge 'state_viktor.json'
+    $oldAnchorWritten = (Get-Item -LiteralPath $anchorPath).LastWriteTimeUtc
+    # The production classifier tolerates up to 30 seconds of epoch skew.
+    $restartNotBefore = $oldStart.AddSeconds(36)
+    $remaining = ($restartNotBefore - [DateTime]::UtcNow).TotalMilliseconds
+    if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][Math]::Ceiling($remaining)) }
+
+    Start-FixtureEngine 'cold'
+    if ($process.StartTime.ToUniversalTime() -le $oldStart) { throw 'The fixture process did not restart.' }
+    Wait-FixturePhase 'ready' 65
+    Wait-FixturePhase 'cold_empty'
+    $anchorDeadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        Assert-Fixture
+        $anchor = Get-Item -LiteralPath $anchorPath -ErrorAction SilentlyContinue
+        if ($anchor -and $anchor.LastWriteTimeUtc -gt $oldAnchorWritten -and
+            $anchor.LastWriteTimeUtc -ge $process.StartTime.ToUniversalTime()) { break }
+        Start-Sleep -Milliseconds 300
+    } while ([DateTime]::UtcNow -lt $anchorDeadline)
+    if (!$anchor -or $anchor.LastWriteTimeUtc -le $oldAnchorWritten -or
+        $anchor.LastWriteTimeUtc -lt $process.StartTime.ToUniversalTime()) { throw 'No current anchor heartbeat after restart.' }
+    if ((Get-Item -LiteralPath $snapshot).LastWriteTimeUtc -ne $priorWritten -or
+        (Get-FileHash -LiteralPath $snapshot).Hash -ne $priorHash) { throw 'The saved slot produced a new snapshot before the restore.' }
+
+    $badSnapshot = Join-Path $root 'unreadable-control.json'
+    [IO.File]::WriteAllText($badSnapshot, '{"npc":', $utf8)
+    $output = & node $coldProbe $anchorPath $snapshot (Join-Path $native 'group.bin') $badSnapshot
+    if ($LASTEXITCODE -ne 0) { throw 'Planner restart admission or its negative controls failed.' }
+    $proof.admission = $output | ConvertFrom-Json
+    $proof.checks += 'planner_cold_admission'
+}
+
 try {
-    Assert-NoGameClient
-    $process = Start-Process @launch
-    $job = [SgcDiagnosticJob]::new($process.Handle,[uint64]($cap * 1MB))
-    $process.PriorityClass = 'BelowNormal'
+    Start-FixtureEngine 'initial'
     Wait-FixturePhase 'ready' 65
     Invoke-LifecycleAction 'spawn' 'done' @{x=3389;z=3090}
     Wait-FixturePhase 'metabolism_start'
     Wait-FixturePhase 'metabolism_end' 30
-    $log = Get-ChildItem -LiteralPath $profile -Filter 'script_*.log' -File | Select-Object -First 1
+    $log = Get-FixtureLog
     $proof.metabolism = @(Select-String -LiteralPath $log.FullName -Pattern '\[SgcLodMetabolism\] (?<sample>phase=.*)$' |
         ForEach-Object { $_.Matches[0].Groups['sample'].Value })
     if ($proof.metabolism.Count -ne 2) { throw 'Expected two native metabolism observations before setting fixture vitals.' }
     $before = @(Read-ArchiveSignature)
     Wait-FixturePhase 'seed'
     Invoke-LifecycleAction 'sgc_test_save_survivor' 'done'
-    $saved = @(Read-ArchiveSignature)
-    if ($saved.Count -lt 2 -or !($saved -match '^group\.bin ') -or !($saved -match '^\d+\.bin ')) {
+    $afterExplicitSave = @(Read-ArchiveSignature)
+    if ($afterExplicitSave.Count -lt 2 -or !($afterExplicitSave -match '^group\.bin ') -or !($afterExplicitSave -match '^\d+\.bin ')) {
         throw 'Expected nonempty native group and single-member save evidence.'
     }
-    if (($before -join '|') -eq ($saved -join '|')) { throw 'The native save did not change after the inventory marker was added.' }
-    $proof.nativeFiles = $saved.Count
+    if (($before -join '|') -eq ($afterExplicitSave -join '|')) { throw 'The native save did not change after the inventory marker was added.' }
+    $proof.archiveBeforeSeed = $before
+    $proof.archiveAfterExplicitSave = $afterExplicitSave
     Invoke-LifecycleAction 'sgc_test_restore_survivor' 'failed'
     Wait-FixturePhase 'live'
+    $saved = @(Wait-StableArchive)
+    if ($saved.Count -lt 2 -or !($saved -match '^group\.bin ') -or !($saved -match '^\d+\.bin ')) {
+        throw 'The native archive is incomplete after its first scheduled checkpoint.'
+    }
+    $proof.nativeFiles = $saved.Count
+    $proof.archiveBeforeDespawn = $saved
     Invoke-LifecycleAction 'despawn' 'done'
     Wait-FixturePhase 'absent'
-    if ((@(Read-ArchiveSignature) -join '|') -ne ($saved -join '|')) { throw 'The native archive changed during living despawn.' }
-    Invoke-LifecycleAction 'sgc_test_restore_survivor' 'done'
+    $afterDespawn = @(Wait-StableArchive)
+    $beforeOnly = @($saved | Where-Object { $afterDespawn -notcontains $_ })
+    $afterOnly = @($afterDespawn | Where-Object { $saved -notcontains $_ })
+    $proof.archiveAfterDespawn = $afterDespawn
+    $proof.archiveChangesDuringDespawn = [ordered]@{beforeOnly=$beforeOnly;afterOnly=$afterOnly}
+    if ($beforeOnly.Count -gt 0 -or $afterOnly.Count -gt 0) {
+        $changed = @($beforeOnly + $afterOnly | ForEach-Object { ($_ -split ' ')[0] } | Select-Object -Unique)
+        throw ('The native archive changed after a stable pre-despawn checkpoint: ' + ($changed -join ', '))
+    }
+    $restoreAction = 'sgc_test_restore_survivor'
+    if ($ColdRestart) {
+        Restart-AfterCheckpoint
+        if ((@(Read-ArchiveSignature) -join '|') -ne ($saved -join '|')) { throw 'The native archive changed across the clean restart.' }
+        Invoke-LifecycleAction 'sgc_test_restore_survivor' 'failed'
+        $restoreAction = $proof.admission.command
+    }
+    Invoke-LifecycleAction $restoreAction 'done'
     Wait-FixturePhase 'restored'
+    Invoke-LifecycleAction 'sgc_restore_survivor' 'failed'
     Invoke-LifecycleAction 'sgc_test_restore_survivor' 'failed'
     Wait-FixturePhase 'duplicate'
     $proof.passed = $true
+} catch {
+    $proof.failure = $_.Exception.Message
+    throw
 } finally {
     if ($job) { $job.Dispose() }
     if ($process -and !$process.HasExited -and !$process.WaitForExit(5000)) {
         $process.Kill()
         $null = $process.WaitForExit(5000)
     }
+    $proof.offlineMaintenance = [bool]$OfflineMaintenance
+    $proof.productionPid = $livePid
+    $proof.productionQuery = if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' }
+    $proof.offlineSafety = $script:offlineSafety
     $proof.to = [DateTimeOffset]::Now.ToString('o')
     $proof | ConvertTo-Json -Depth 6 -Compress | Tee-Object -FilePath (Join-Path $root 'result.json')
 }
