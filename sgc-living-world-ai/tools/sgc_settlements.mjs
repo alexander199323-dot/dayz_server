@@ -151,7 +151,9 @@ export function recordConstructionReceipt(project, pending, command, now) {
       return step.kind === 'frame' ? { ...node, ...measured, state: 'placed', frameReceipt: command.id }
         : { ...node, ...measured, state: 'completed', floorReceipt: command.id };
     });
-    return { ...next, layout: { ...layout, nodes } };
+    const nextLayout = { ...layout, nodes };
+    const enclosure = starterBoxEnclosure(nextLayout);
+    return { ...next, layout: enclosure ? { ...nextLayout, enclosure } : nextLayout };
   }
   return next;
 }
@@ -248,6 +250,45 @@ function foundationLayout(first, completed) {
       ...(frame && { frameReceipt: frame.id }), ...(floor && { floorReceipt: floor.id }) };
   });
   return { version: 1, template: 'bs-found4-2x2', nodes };
+}
+
+export function starterBoxEnclosure(layout) {
+  if (layout?.template !== 'bs-found4-2x2' || !Array.isArray(layout.nodes) || layout.nodes.length !== 4) return null;
+  const tile = id => layout.nodes.find(node => node?.id === id);
+  const first = tile('tile-1')?.site;
+  if (!first || !Number.isFinite(first.x) || !Number.isFinite(first.z)) return null;
+  const tiles = [
+    { id: 'tile-1', x: 0, z: 0, sides: ['South', 'West'] },
+    { id: 'tile-2', x: 4, z: 0, sides: ['South', 'East'] },
+    { id: 'tile-3', x: 0, z: 4, sides: ['North', 'West'] },
+    { id: 'tile-4', x: 4, z: 4, sides: ['North', 'East'] },
+  ];
+  if (tiles.some(({ id, x, z }) => {
+    const site = tile(id)?.site;
+    return site?.x !== first.x + x || site?.z !== first.z + z;
+  })) return null;
+
+  const entry = 'tile-3:North';
+  const perimeter = tiles.flatMap(({ id, sides }) => sides.map(receiver => {
+    const edge = id + ':' + receiver;
+    const doorway = edge === entry;
+    return {
+      id: edge, host: id, receiver, male: 'Bottom',
+      frameClass: doorway ? 'BSBB_WALLDOOR_FR' : 'BSBB_WALL4_FR',
+      finishedClass: doorway ? 'BSBB_WALLDOOR_PLK' : 'BSBB_WALL4_PLK',
+    };
+  }));
+  const roof = tiles.map(({ id, sides }) => ({
+    id: id + ':roof', tile: id, supports: sides.map(side => id + ':' + side),
+    frameClass: 'BSBB_FLATROOF4_FR', finishedClass: 'BSBB_FLATROOF4_T1',
+  }));
+  return {
+    version: 1,
+    perimeter,
+    door: { host: entry, receiver: 'Door', male: 'Door', finishedClass: 'BSBB_DOOR1_T1' },
+    roof,
+    cabinet: { tile: 'tile-2', finishedClass: 'BSBB_HQ_T1', optional: true },
+  };
 }
 
 function expectedTileElevation(layout, tile) {

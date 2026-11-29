@@ -8,6 +8,14 @@ The first distance policy passed the 30-actor isolated test and reduced Deer Isl
 
 The next resource check uses a real builder with a carried log and a missing saw. The staged planner can start an industrial supply expedition in that situation, even with zero nominal logs and planks. It uses recorded navigation failures to skip unsafe expedition approaches. Verify an alternative route, saw pickup, native processing and resulting inventory in an isolated run before changing the live planner. The autonomous headquarters chain remains open.
 
+### First BS base layout
+
+Use one shared two-by-two footprint with four native foundation tiles on the installed 4 m grid. Start in FreeBuild outside another owner's territory. Finish the first foundation so it can support the next snap, then snap and finish the remaining three. The saved layout specifies seven exterior walls and a single doorway on the north edge of the west tile. Keep the four internal edges clear and reserve one roof panel per tile. The optional command cabinet is planned away from the entrance. Its foundation-top support needs native validation.
+
+Give the survivors a reviewed layout and a task from its dependency order. Read actual material bills from the active BS configuration. Have scouts check ground and access, gatherers and haulers deliver real supplies, and permitted builders place and finish the native pieces. The placement and material receipts advance the project. In the final check, one survivor must walk in through the working door, cross the floor seams and walk back out after the roof is installed. Verify the cabinet can be used from inside if it is placed.
+
+The planner stores the enclosure design with the foundation graph. It currently dispatches the existing foundation and north-edge jobs. The complete perimeter, roof and cabinet support still need native verification and planner dispatch. [BS Base Building wiki](https://github.com/cjcarw/BS-Base-Building/wiki)
+
 The staged delivery logic can ask a willing runner to approach an observed clan teammate equipped for the current construction stage. It prefers an assigned builder and reserves one meeting for up to 35 seconds. The native approach checks current clan, range and ground clearance. Verify movement, inventory conservation and a complete planner-driven delivery in the isolated game before enabling the delivery capability.
 
 The isolated lifecycle runner also samples the hunger and thirst modifiers before setting its known restore-test vitals. Measure whether the installed native player scheduler includes the fixture actor, then compare with a connected Deer Isle run. Natural decay, native consumption and goal recovery each require their own evidence.

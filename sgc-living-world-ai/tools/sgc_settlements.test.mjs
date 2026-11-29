@@ -4,7 +4,7 @@ import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker,
   nextSettlementMaterials, planClanHandoff, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settlementOverview, settleConstructionStep, settleHandoffApproach,
-  floorSupplyInventory, planSiteSupply, settlementFoundationSite, settlementStage, verifyMaterialHandoff } from './sgc_settlements.mjs';
+  floorSupplyInventory, planSiteSupply, settlementFoundationSite, settlementStage, starterBoxEnclosure, verifyMaterialHandoff } from './sgc_settlements.mjs';
 
 test('a complete frame bill still stages carried planks to free the blueprint hand', () => {
   const site = { x: 10, z: 20 };
@@ -63,6 +63,9 @@ test('outside-territory settlement places and finishes a first floor before sele
   assert.deepEqual(finished.layout.nodes[0], { id: 'tile-1', site, supports: [], state: 'completed',
     frameReceipt: 'frame', floorReceipt: 'floor', elevation: 1, terrainRange: [0.4, 0.9] });
   const saved = JSON.parse(JSON.stringify(finished));
+  assert.deepEqual(saved.layout.enclosure, starterBoxEnclosure(saved.layout));
+  assert.deepEqual(saved.layout.enclosure, placed.layout.enclosure);
+  assert.equal(saved.completed.length, 2);
   const snapped = reserveConstructionStep(saved, extension);
   assert.equal(snapped.pendingPlacement?.id, 'next-frame');
   assert.deepEqual(settlementFoundationSite(null, [], home, 0, saved.layout), { x: 108, y: 1, z: 200 });
@@ -72,6 +75,28 @@ test('outside-territory settlement places and finishes a first floor before sele
   assert.equal(reserveConstructionStep(finished, { ...extension, step: { x: 108, z: 204, kind: 'frame' } }), finished);
   assert.equal(settlementStage({ headquarters: null, frames: 1, floors: 1 }, true, true), 'frames');
   assert.deepEqual(settlementFoundationSite(null, constructionProgress(finished).frames, home, 1), { x: 108, y: 0, z: 200 });
+});
+
+test('starter box reserves one perimeter doorway, four supported roof panels and no interior wall', () => {
+  const layout = { template: 'bs-found4-2x2', nodes: Array.from({ length: 4 }, (_, index) => ({
+    id: 'tile-' + (index + 1), site: { x: 100 + (index % 2) * 4, z: 200 + Math.floor(index / 2) * 4 },
+  })) };
+  const plan = starterBoxEnclosure(layout);
+  const sides = plan.perimeter.map(edge => edge.id);
+  assert.deepEqual(sides, ['tile-1:South', 'tile-1:West', 'tile-2:South', 'tile-2:East',
+    'tile-3:North', 'tile-3:West', 'tile-4:North', 'tile-4:East']);
+  assert.equal(plan.perimeter.filter(edge => edge.finishedClass === 'BSBB_WALL4_PLK').length, 7);
+  assert.deepEqual(plan.door, { host: 'tile-3:North', receiver: 'Door', male: 'Door', finishedClass: 'BSBB_DOOR1_T1' });
+  assert.equal(plan.perimeter.find(edge => edge.id === plan.door.host).finishedClass, 'BSBB_WALLDOOR_PLK');
+  assert.equal(plan.roof.length, 4);
+  for (const panel of plan.roof) {
+    assert.equal(panel.supports.length, 2);
+    assert.ok(panel.supports.every(support => sides.includes(support) && support.startsWith(panel.tile + ':')));
+  }
+  assert.deepEqual(plan.cabinet, { tile: 'tile-2', finishedClass: 'BSBB_HQ_T1', optional: true });
+  const invalid = structuredClone(layout);
+  invalid.nodes[3].site.x += 1;
+  assert.equal(starterBoxEnclosure(invalid), null);
 });
 
 test('wall and window frame-to-PLK receipts require the native floor socket, pose and exact bills', () => {
