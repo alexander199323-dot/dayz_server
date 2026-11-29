@@ -8,11 +8,11 @@ import { materialExpedition, nextExpeditionStep, recordExpeditionStep, rememberW
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
-import { readSurvivorSnapshot } from './sgc_snapshots.mjs';
+import { readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
 import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress,
-  materialHandoffOpen, planClanHandoff, reconcileMaterialHandoff,
+  materialHandoffOpen, planClanHandoff, reconcileMaterialHandoff, recoverConstructionJournal,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settleConstructionStep, settleHandoffApproach } from './sgc_settlements.mjs';
 import { link, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
@@ -133,13 +133,14 @@ async function issue(slot, action, id = 'sgc-world-' + randomUUID()) {
   return id;
 }
 
-async function waitForSpawn(agent, id) {
+async function waitForSpawn(agent, id, serverEpoch) {
   for (let i = 0; i < 20; i += 1) {
     const entry = await readSlot(agent.slot);
-    if (entry?.snapshot.command.id === id && entry.snapshot.command.status === 'failed') {
-      throw new Error(agent.slot + ': ' + entry.snapshot.command.detail);
+    const command = entry?.snapshot.command;
+    if (command?.id === id && (serverEpoch === undefined || rosterSnapshotState(entry, serverEpoch) === 'current')) {
+      if (command.status === 'failed') throw new Error(agent.slot + ': ' + command.detail);
+      if (freshAlive(entry) && entry.snapshot.npc.spawned && command.status === 'done') return;
     }
-    if (freshAlive(entry) && entry.snapshot.command.id === id && entry.snapshot.command.status === 'done') return;
     await delay(1000);
   }
   throw new Error('No spawn receipt for ' + agent.slot);
@@ -1106,7 +1107,18 @@ async function status(active) {
   return alive;
 }
 
-async function bringOnline() {
+async function bringOnline(serverEpoch) {
+  const outcomes = new Map(roster.map(agent => [agent.slot, 'deferred']));
+  for (const agent of roster) {
+    const saved = await readSlot(agent.slot);
+    const state = rosterSnapshotState(saved, serverEpoch);
+    if (state !== 'previous' && !(state === 'current' && saved.snapshot.npc.spawned)) continue;
+    const npc = saved.snapshot.npc;
+    if (typeof npc.name === 'string' && npc.name.trim() && npc.name.length <= 64) agent.name = npc.name;
+    if (typeof npc.sgc_team === 'string' && /^sgc-squad-[1-9]\d{0,2}$/.test(npc.sgc_team)) agent.team = npc.sgc_team;
+    if (npc.sgc_faction === 'raiders' || npc.sgc_faction === 'civilian') agent.faction = npc.sgc_faction;
+  }
+
   for (const team of new Set(roster.map(agent => agent.team))) {
     const saved = await readFile(reservationPath(team), 'utf8').then(JSON.parse).catch(error => {
       if (error.code === 'ENOENT') return null;
@@ -1120,7 +1132,8 @@ async function bringOnline() {
     });
     if (!ledger || (ledger.version === 1 && Array.isArray(ledger.completed))) {
       const project = { version: 1, projectId: team + ':settlement',
-        members: roster.filter(agent => agent.team === team).map(agent => agent.slot), completed: ledger?.completed ?? [],
+        members: roster.filter(agent => agent.team === team).map(agent => agent.slot), completed: ledger?.completed ?? [], freeBuild: ledger?.freeBuild === true,
+        ...(ledger?.layout?.version === 1 && Array.isArray(ledger.layout.nodes) && { layout: ledger.layout }),
         pendingPlacement: ledger?.pendingPlacement ?? null, siteAttempt: ledger?.siteAttempt ?? 0,
         pendingHandoff: ledger?.pendingHandoff ?? null, handoffApproach: ledger?.handoffApproach ?? null,
         handoffs: ledger?.handoffs ?? [],
@@ -1135,7 +1148,7 @@ async function bringOnline() {
   const active = [];
   for (let i = 0; i < roster.length; i += 5) {
     const cohort = roster.slice(i, i + 5);
-    const admitted = (await Promise.all(cohort.map(async agent => {
+    const results = await Promise.allSettled(cohort.map(async agent => {
       const memory = await readFile(resolve(bridge, 'sgc_world_memory_' + agent.slot + '.json'), 'utf8').then(JSON.parse).catch(() => null);
       agent.lastFind = memory?.recent?.findLast(entry => entry.status !== 'failed');
       agent.headquarters = memory?.headquarters;
@@ -1150,37 +1163,74 @@ async function bringOnline() {
       agent.nextPileApproachAt = memory?.nextPileApproachAt;
       for (const entry of memory?.recent ?? []) if (entry.status !== 'failed') rememberTeamFind(agent, entry);
       const live = await readSlot(agent.slot);
-      if (live === undefined || (live && Date.now() - live.written >= 8000)) return null;
+      const slotState = rosterSnapshotState(live, serverEpoch);
+      const hold = rosterRecoveryHold(live, slotState);
+      if (hold) {
+        outcomes.set(agent.slot, hold);
+        return null;
+      }
+      const command = slotState === 'current' ? live.snapshot.command : null;
+      const priorProject = constructionLedgers.get(agent.team);
+      if (slotState !== 'current') {
+        agent.pending = null;
+        const project = recoverConstructionJournal(priorProject, agent.slot, live?.snapshot.command);
+        if (project !== priorProject) {
+          await savePlannerJson(constructionPath(agent.team), project);
+          constructionLedgers.set(agent.team, project);
+        }
+      }
       const pending = memory?.pendingAction ?? memory?.pendingExpedition;
-      if (pending?.id && live?.snapshot.command.id === pending.id) agent.pending = pending;
+      if (pending?.id && command?.id === pending.id) agent.pending = pending;
       const build = constructionLedgers.get(agent.team)?.pendingPlacement;
-      if (build?.slot === agent.slot && build.id === live?.snapshot.command.id) {
+      if (build?.slot === agent.slot && build.id === command?.id) {
         agent.pending = { id: build.id, goal: build.goal, site: build.step };
       }
       const delivery = constructionLedgers.get(agent.team)?.pendingHandoff;
-      if (delivery?.offer.from === agent.slot && delivery.id === live?.snapshot.command.id) {
+      if (delivery?.offer.from === agent.slot && delivery.id === command?.id) {
         agent.pending = { id: delivery.id, goal: 'deliver_clan_material' };
       }
       const approach = constructionLedgers.get(agent.team)?.handoffApproach;
-      if (clanDeliveryEnabled && approach?.from === agent.slot && approach.id === live?.snapshot.command.id) {
+      if (clanDeliveryEnabled && approach?.from === agent.slot && approach.id === command?.id) {
         agent.pending = { id: approach.id, goal: 'approach_clan_handoff', site: approach.site };
         agent.nextHandoffApproachAt = approach.expiresAt + 85000;
       }
-      if (freshAlive(live)) {
+      if (slotState === 'current' && live.snapshot.npc.spawned && freshAlive(live)) {
         if (live.snapshot.npc.sgc_team === agent.team && live.snapshot.npc.sgc_faction === agent.faction) return agent;
         const id = await issue(agent.slot, rosterCommand(agent, 'sgc_assign_world_squad'));
-        await waitForSpawn(agent, id);
+        await waitForSpawn(agent, id, serverEpoch);
         return agent;
       }
-      const existing = await stat(savePath(agent.slot)).catch(() => null);
-      if (existing) {
-        const id = await issue(agent.slot, rosterCommand(agent, 'sgc_test_restore_survivor', nextSpawnPoint()));
-        await waitForSpawn(agent, id);
-      } else {
+      const existing = await stat(savePath(agent.slot)).catch(error => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      const preserveSurvivor = Boolean(existing || (memory && !live?.snapshot.npc.spawned));
+      const usableArchive = existing?.isFile() && existing.size > 0;
+      const action = rosterStartAction(slotState, Boolean(usableArchive), preserveSurvivor);
+      if (!action) {
+        outcomes.set(agent.slot, existing ? 'archive_unusable' : 'archive_missing_for_saved_slot');
+        return null;
+      }
+      if (action === 'spawn') {
         await spawnFromExpansion(agent);
+      } else {
+        // The restore mailbox also registers a slot that has no bridge in the current engine process.
+        const id = await issue(agent.slot, rosterCommand(agent, action, nextSpawnPoint()));
+        await waitForSpawn(agent, id, serverEpoch);
       }
       return agent;
-    }))).filter(Boolean);
+    }));
+    const admitted = results.flatMap((result, index) => {
+      const slot = cohort[index].slot;
+      if (result.status === 'rejected') {
+        outcomes.set(slot, result.reason.code === 'EEXIST' ? 'mailbox_busy' : 'attempt_failed');
+        console.error(slot + ' roster recovery: ' + result.reason.message);
+        return [];
+      }
+      if (!result.value) return [];
+      outcomes.set(slot, 'admitted');
+      return [result.value];
+    });
     active.push(...admitted);
     await delay(4000);
     const anchorCount = (await Promise.all(anchors.map(readSlot))).filter(freshAlive).length;
@@ -1192,7 +1242,9 @@ async function bringOnline() {
       try { await act(agent); } catch (error) { console.error(agent.slot + ': ' + error.message); }
     }
   }
-  return active;
+  const grouped = Object.groupBy(outcomes.values(), outcome => outcome);
+  const counts = Object.fromEntries(Object.entries(grouped).map(([outcome, slots]) => [outcome, slots.length]));
+  return { active, recovery: { serverEpoch, sampledAt: Date.now(), slots: roster.length, counts } };
 }
 
 if (!apply) {
@@ -1201,6 +1253,7 @@ if (!apply) {
   let serverEpoch;
   let nextRosterAttempt = 0;
   let active = [];
+  let rosterRecovery;
   for (let cycle = 0;; cycle += 1) {
     if (reasoner) void reasoner.refresh();
     const anchor = (await Promise.all(anchors.map(readSlot))).find(entry => entry && Date.now() - entry.written < 8000);
@@ -1211,17 +1264,23 @@ if (!apply) {
     const epoch = anchor.written - anchor.snapshot.uptime * 1000;
     const restarted = serverEpoch === undefined || epoch > serverEpoch + 30000;
     if (restarted || (active.length < roster.length && Date.now() >= nextRosterAttempt)) {
-      if (restarted) for (const agent of [...expeditionAnchors, ...roster]) agent.modelConsultation = null;
-      serverEpoch = epoch;
+      if (restarted) {
+        serverEpoch = epoch;
+        for (const agent of [...expeditionAnchors, ...roster]) agent.modelConsultation = null;
+      }
       for (const survivor of expeditionAnchors) {
         try { await respawnIfDead(survivor); } catch (error) { console.error(survivor.slot + ': ' + error.message); }
       }
       try {
-        active = await bringOnline();
+        ({ active, recovery: rosterRecovery } = await bringOnline(serverEpoch));
       } catch (error) {
+        rosterRecovery = { serverEpoch, sampledAt: Date.now(), slots: roster.length, counts: { reconciliation_incomplete: roster.length } };
         console.error(error.message);
         const entries = await Promise.all(roster.map(agent => readSlot(agent.slot)));
-        active = roster.filter((agent, index) => freshAlive(entries[index]));
+        active = roster.filter((agent, index) => {
+          const entry = entries[index];
+          return rosterSnapshotState(entry, serverEpoch) === 'current' && entry.snapshot.npc.spawned && freshAlive(entry);
+        });
       }
       nextRosterAttempt = Date.now() + 30000;
     }
@@ -1240,6 +1299,7 @@ if (!apply) {
       telemetryEvents.splice(0, firstRecent < 0 ? telemetryEvents.length : firstRecent);
       const metrics = summarizePlannerWindow(telemetryEvents, [...anchors, ...roster.map(agent => agent.slot)],
         telemetryStarted, now, reasoner?.snapshot());
+      if (rosterRecovery) metrics.rosterRecovery = rosterRecovery;
       await savePlannerJson(resolve(bridge, 'sgc_planner_metrics.json'), metrics).catch(error => console.error('Metrics: ' + error.message));
     }
     await delay(5000);

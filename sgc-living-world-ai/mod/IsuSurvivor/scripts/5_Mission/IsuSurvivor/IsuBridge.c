@@ -942,6 +942,9 @@ class IsuBridge
 			case "sgc_test_restore_survivor":
 				SgcTestRestoreSurvivor(cmd);
 				break;
+			case "sgc_restore_survivor":
+				SgcRestorePersistentSurvivor(cmd);
+				break;
 
 			case "clean_weapon":
 				CmdCleanWeapon();
@@ -8193,7 +8196,19 @@ class IsuBridge
 		if (!group || group.Count() != 1 || group.GetLeader() != m_Npc || group.m_BaseName != baseName || !group.m_Persist)
 			return;
 		float started = SgcPerformance.Begin();
-		group.Save(true);
+		string attempt = SgcRestoreAttemptFile();
+		if (FileExist(attempt))
+		{
+			string reason = SgcSurvivorCheckpoint.Save(group, m_Npc);
+			if (reason == "" && !DeleteFile(attempt))
+				reason = "marker_delete_failed";
+			if (reason == "")
+				Print("[SgcRestoreCheckpoint] slot=" + m_Id + " result=confirmed");
+			else
+				Print("[SgcRestoreCheckpoint] slot=" + m_Id + " result=retained reason=" + reason);
+		}
+		else
+			group.Save(true);
 		SgcPerformance.EndPhase(SgcPerformance.CHECKPOINT, started);
 	}
 
@@ -8255,6 +8270,40 @@ class IsuBridge
 			return;
 		}
 
+		SgcRestoreSavedSurvivor(cmd, baseName, false);
+	}
+
+	private void SgcRestorePersistentSurvivor(IsuCommand cmd)
+	{
+		m_CmdStatus = "failed";
+		string baseName = SgcPersistenceName();
+		if (!SgcWorldSlot() || baseName == "" || m_Npc || m_SgcRestoreAttempted)
+		{
+			m_CmdDetail = "Production restore requires an empty persistent world slot and a single attempt";
+			return;
+		}
+
+		SgcRestoreSavedSurvivor(cmd, baseName, true);
+	}
+
+	private string SgcRestoreAttemptFile()
+	{
+		return "$profile:IsuSurvivor/sgc-restore-attempted_" + m_Id + ".txt";
+	}
+
+	private bool SgcWriteRestoreAttempt(string path, string commandId)
+	{
+		FileHandle handle = OpenFile(path, FileMode.WRITE);
+		if (!handle)
+			return false;
+		FPrint(handle, commandId);
+		CloseFile(handle);
+		return FileExist(path);
+	}
+
+	private void SgcRestoreSavedSurvivor(IsuCommand cmd, string baseName, bool productionSafe)
+	{
+		m_CmdStatus = "failed";
 		string path = eAIGroup.GetStorageDirectory(baseName) + eAIGroup.BASENAME;
 		if (!FileExist(path))
 		{
@@ -8269,19 +8318,51 @@ class IsuBridge
 				return;
 			}
 		}
+		foreach (eAIBase existingBody : eAIBase.eAI_GetAll())
+		{
+			if (!existingBody)
+				continue;
+			eAIGroup existingBodyGroup = existingBody.GetGroup();
+			if (existingBodyGroup && existingBodyGroup.m_BaseName == baseName)
+			{
+				m_CmdDetail = "A live body already belongs to this saved survivor";
+				return;
+			}
+		}
+		if (productionSafe)
+		{
+			string attemptPath = SgcRestoreAttemptFile();
+			if (FileExist(attemptPath))
+			{
+				m_CmdDetail = "A prior native restore attempt requires operator review";
+				return;
+			}
+			if (!SgcWriteRestoreAttempt(attemptPath, cmd.id))
+			{
+				m_CmdDetail = "Could not record the single production restore attempt";
+				return;
+			}
+		}
 
 		m_SgcRestoreAttempted = true;
 		eAIGroup group;
-		if (!eAIGroup.Load(path, group) || !group || group.Count() != 1)
+		if (!SgcSurvivorVitals.LoadGroup(path, group) || !group || group.Count() != 1 || (group.m_BaseName && group.m_BaseName != baseName))
 		{
-			m_CmdDetail = "Native load incomplete. Inspect the test world before retrying.";
+			m_CmdDetail = "Native load incomplete. Inspect the survivor slot before retrying.";
 			return;
 		}
 
 		eAIBase survivor = eAIBase.Cast(group.GetLeader());
-		if (!survivor || !survivor.IsAlive())
+		if (!survivor || !survivor.IsAlive() || survivor.GetGroup() != group)
 		{
-			m_CmdDetail = "Native load did not return a living survivor";
+			m_CmdDetail = "Native load did not return the saved living survivor";
+			return;
+		}
+
+		string memberPath = eAIGroup.GetStorageDirectory(baseName) + survivor.m_eAI_GroupMemberID.ToString() + ".bin";
+		if (!FileExist(memberPath))
+		{
+			m_CmdDetail = "Native survivor member archive is missing";
 			return;
 		}
 
@@ -8303,6 +8384,7 @@ class IsuBridge
 			}
 		}
 		m_Npc = survivor;
+		m_SgcNextWorldSave = GetGame().GetTickTime() + Math.RandomFloat(100.0, 140.0);
 		ResetBodyState();
 		if (SgcWorldSlot() && cmd.text != "")
 			m_NpcName = cmd.text;
@@ -8311,7 +8393,7 @@ class IsuBridge
 		IsuAgentRegistry.Register(survivor, m_NpcName);
 		SgcApplySocial(cmd);
 		m_CmdStatus = "done";
-		m_CmdDetail = "Native survivor entity restored. Verify inventory and position.";
+		m_CmdDetail = "Native survivor entity restored with its saved body and inventory.";
 	}
 
 	// Single-attempt dedicated-server probe. Never enabled by the live planner.

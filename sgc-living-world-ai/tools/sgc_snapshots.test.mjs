@@ -3,7 +3,50 @@ import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readSurvivorSnapshot } from './sgc_snapshots.mjs';
+import { readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+
+test('roster recovery distinguishes previous server snapshots from a stalled or unreadable current slot', () => {
+  const epoch = 180000;
+  const now = 240000;
+  const entry = (written, uptime) => ({ written, snapshot: { uptime, npc: { spawned: 1, alive: 1 } } });
+  assert.equal(rosterSnapshotState(entry(239000, 59), epoch, now), 'current');
+  assert.equal(rosterSnapshotState(entry(232000, 52), epoch, now), 'hold');
+  assert.equal(rosterSnapshotState(entry(150000, 120), epoch, now), 'previous');
+  assert.equal(rosterSnapshotState(entry(239000, 120), epoch, now), 'previous');
+  assert.equal(rosterSnapshotState(entry(239000, 10), epoch, now), 'hold');
+  assert.equal(rosterSnapshotState(entry(240001, 60), epoch, now), 'hold');
+  assert.equal(rosterSnapshotState(undefined, epoch, now), 'hold');
+  assert.equal(rosterSnapshotState(null, epoch, now), 'missing');
+});
+
+test('a prior-session slot with a native save uses the production restore mailbox', () => {
+  assert.equal(rosterStartAction('previous', true, true), 'sgc_restore_survivor');
+  assert.equal(rosterStartAction('previous', false, false), null);
+  assert.equal(rosterStartAction('current', false, true), null);
+  assert.equal(rosterStartAction('missing', false, true), null);
+  assert.equal(rosterStartAction('hold', true, true), null);
+  assert.equal(rosterStartAction('missing', true, false), 'sgc_restore_survivor');
+  assert.equal(rosterStartAction('previous', true, true, true), null);
+  assert.equal(rosterStartAction('missing', false, false), 'spawn');
+});
+
+test('preserves a recorded death and reconciles existing restore receipts', () => {
+  const entry = (npc, status) => ({ snapshot: { npc, command: {
+    action: 'sgc_restore_survivor', status,
+  } } });
+  const dead = entry({ spawned: 1, alive: 0 }, 'done');
+  assert.equal(rosterRecoveryHold(dead, 'current'), 'recorded_death_review');
+  assert.equal(rosterRecoveryHold(dead, 'previous'), 'recorded_death_review');
+  assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'failed'), 'current'), 'restore_refused');
+  assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'running'), 'current'), 'restore_pending');
+  assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'done'), 'current'), 'restore_body_unconfirmed');
+  assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'failed'), 'previous'), null);
+  assert.equal(rosterRecoveryHold(entry({ spawned: 1, alive: 1 }, 'failed'), 'current'), null);
+  assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 1 }, 'idle'), 'current'), 'snapshot_unconfirmed');
+  assert.equal(rosterRecoveryHold(undefined, 'hold'), 'snapshot_unreadable');
+  assert.equal(rosterRecoveryHold(dead, 'hold'), 'snapshot_unconfirmed');
+  assert.equal(rosterRecoveryHold(null, 'missing'), null);
+});
 
 test('an interrupted snapshot is retried without mistaking it for an unused slot', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sgc-snapshot-test-'));
@@ -23,7 +66,7 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
   assert.ok(Number.isFinite(read.written));
   assert.deepEqual(waits, [40]);
 
-  await writeFile(path, JSON.stringify({ uptime: 11, npc: { alive: 0 } }));
+  await writeFile(path, '\uFEFF' + JSON.stringify({ uptime: 11, npc: { alive: 0 } }));
   assert.equal((await readSurvivorSnapshot(path)).snapshot.npc.alive, 0);
   await writeFile(path, '{}');
   assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);

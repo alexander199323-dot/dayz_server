@@ -3,12 +3,16 @@ param(
     [ValidateRange(133,199)][int]$Instance = 133,
     [string[]]$AdditionalGameProcess = @('RustClient'),
     [switch]$ColdRestart,
+    [ValidateSet('Group','Member')][string]$CheckpointFault,
     [switch]$Run,
     [switch]$OfflineMaintenance,
     [switch]$ConfirmProductionOffline
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CheckpointFault -and !$ColdRestart) {
+    throw 'Checkpoint fault testing requires ColdRestart.'
+}
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $serverRoot = (Resolve-Path (Join-Path $project '..')).Path
 $build = Join-Path $project 'build'
@@ -144,6 +148,7 @@ $priorLogs = @()
 $proof = [ordered]@{
     from=$at.ToString('o');run=$tag;stageSha256=$spec.SHA256;peakMiB=0;passed=$false
     coldRestart=[bool]$ColdRestart;boots=@();receipts=@();checks=@()
+    checkpointFault=$CheckpointFault
     offlineMaintenance=[bool]$OfflineMaintenance;productionPid=$livePid
     productionQuery=$(if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' })
     offlineSafety=$script:offlineSafety
@@ -270,12 +275,68 @@ function Wait-StableArchive([int]$StableSeconds = 2, [int]$TimeoutSeconds = 14) 
     throw 'The native archive did not remain stable after its checkpoint.'
 }
 
-function Restart-AfterCheckpoint {
+function Wait-RestoreCheckpoint([string]$Expected, [string[]]$Reasons = @()) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(155)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        Assert-Fixture
+        $log = Get-FixtureLog
+        if ($log) {
+            $row = Select-String -LiteralPath $log.FullName -Pattern '\[SgcRestoreCheckpoint\] slot=sgcworld01 result=(?<result>confirmed|retained)(?: reason=(?<reason>[a-z_]+))?' | Select-Object -Last 1
+            if ($row) {
+                $receipt = $row.Matches[0].Groups
+                if ($receipt['result'].Value -eq $Expected) {
+                    $reason = $receipt['reason'].Value
+                    if ($Reasons.Count -and $reason -notin $Reasons) {
+                        throw "Unexpected restore checkpoint reason: $reason."
+                    }
+                    return $reason
+                }
+                if ($Expected -eq 'retained') { throw 'Restore guard cleared while an archive was locked.' }
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    throw "No restore checkpoint with result $Expected."
+}
+
+function Test-CheckpointFault {
+    Assert-Fixture
+    $marker = Join-Path $bridge 'sgc-restore-attempted_sgcworld01.txt'
+    if (!(Test-Path -LiteralPath $marker -PathType Leaf)) { throw 'Expected the current restore guard before the fault test.' }
+    $target = Join-Path $native 'group.bin'
+    $reasons = @('group_read_failed','group_open_failed')
+    if ($CheckpointFault -eq 'Member') {
+        $members = @(Get-ChildItem -LiteralPath $native -File -Filter '*.bin' | Where-Object Name -match '^\d+\.bin$')
+        if ($members.Count -ne 1) { throw 'Expected the single native member archive for the fault test.' }
+        $target = $members[0].FullName
+        $reasons = @('member_write_failed')
+    }
+    $archive = Get-Item -LiteralPath $target
+    foreach ($path in @($archive, $archive.Directory)) {
+        if ($path.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Expected independent isolated archive paths.' }
+    }
+    $lock = [IO.File]::Open($archive.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $hash = (Get-FileHash -InputStream $lock -Algorithm SHA256).Hash
+        $guardHash = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+        $proof.checkpointFailureReason = Wait-RestoreCheckpoint 'retained' $reasons
+        $lock.Position = 0
+        if ((Get-FileHash -InputStream $lock -Algorithm SHA256).Hash -ne $hash) { throw 'The locked archive changed.' }
+        if ((Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash -ne $guardHash) { throw 'The restore guard changed on write failure.' }
+        $proof.checks += 'locked_archive_and_restore_guard_preserved'
+    } finally { $lock.Dispose() }
+    $null = Wait-RestoreCheckpoint 'confirmed'
+    if (Test-Path -LiteralPath $marker) { throw 'The confirmed checkpoint did not clear its restore guard.' }
+    $proof.checks += 'restore_guard_cleared_after_confirmed_retry'
+}
+
+function Restart-AfterCheckpoint([string]$BootName = 'cold') {
     Assert-Fixture
     $oldStart = $process.StartTime.ToUniversalTime()
     Set-FixturePhase 'exit'
     if (!$process.WaitForExit(20000)) { throw 'The first isolated process did not exit after its shutdown request.' }
-    $proof.firstExitCode = $process.ExitCode
+    $proof[$BootName + 'PriorExitCode'] = $process.ExitCode
+    if ($BootName -eq 'cold') { $proof.firstExitCode = $process.ExitCode }
     $exitLog = Get-FixtureLog
     if (!$exitLog -or !(Select-String -LiteralPath $exitLog.FullName -Pattern 'phase=exit result=pass detail=isolated_shutdown_requested' -Quiet)) {
         throw 'The isolated mission did not acknowledge the shutdown.'
@@ -300,7 +361,7 @@ function Restart-AfterCheckpoint {
     $remaining = ($restartNotBefore - [DateTime]::UtcNow).TotalMilliseconds
     if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][Math]::Ceiling($remaining)) }
 
-    Start-FixtureEngine 'cold'
+    Start-FixtureEngine $BootName
     if ($process.StartTime.ToUniversalTime() -le $oldStart) { throw 'The fixture process did not restart.' }
     Wait-FixturePhase 'ready' 65
     Wait-FixturePhase 'cold_empty'
@@ -376,6 +437,22 @@ try {
     Invoke-LifecycleAction 'sgc_restore_survivor' 'failed'
     Invoke-LifecycleAction 'sgc_test_restore_survivor' 'failed'
     Wait-FixturePhase 'duplicate'
+    if ($CheckpointFault) {
+        Test-CheckpointFault
+        Wait-FixturePhase 'capture_checkpoint'
+        $checkpointArchive = @(Wait-StableArchive)
+        Invoke-LifecycleAction 'despawn' 'done'
+        Wait-FixturePhase 'absent'
+        Restart-AfterCheckpoint 'checkpoint-roundtrip'
+        if ((@(Read-ArchiveSignature) -join '|') -ne ($checkpointArchive -join '|')) {
+            throw 'The checked checkpoint changed across the follow-up shutdown and restart.'
+        }
+        Invoke-LifecycleAction 'sgc_restore_survivor' 'done'
+        Wait-FixturePhase 'restored'
+        Invoke-LifecycleAction 'sgc_restore_survivor' 'failed'
+        Wait-FixturePhase 'duplicate'
+        $proof.checks += 'checked_checkpoint_cold_roundtrip'
+    }
     $proof.passed = $true
 } catch {
     $proof.failure = $_.Exception.Message

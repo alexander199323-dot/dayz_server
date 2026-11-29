@@ -342,6 +342,22 @@ export function reserveConstructionStep(project, request) {
   return { ...project, pendingPlacement: { ...request, ...(project.freeBuild ? { freeBuild: true } : {}) } };
 }
 
+export function recoverConstructionJournal(project, slot, previousCommand) {
+  const pending = project?.pendingPlacement;
+  if (!pending || pending.slot !== slot) return project;
+  const step = pending.step;
+  const alreadyRecorded = step && project.completed.some(entry => entry.id === pending.id && entry.slot === slot
+    && entry.kind === step.kind && entry.x === step.x && entry.z === step.z);
+  if (alreadyRecorded) return { ...project, pendingPlacement: null };
+
+  const receipt = previousCommand?.id === pending.id && ['done', 'failed'].includes(previousCommand.status)
+    ? previousCommand : null;
+  if (pending.verification === 'required' && (pending.priorReceipt || !receipt)) return project;
+  return { ...project, pendingPlacement: {
+    ...pending, verification: 'required', ...(receipt && { priorReceipt: receipt }),
+  } };
+}
+
 export function settleConstructionStep(project, command, now) {
   const pending = project?.pendingPlacement;
   if (!pending || pending.id !== command?.id || !['done', 'failed'].includes(command.status)) return project;

@@ -4,6 +4,7 @@ class SgcLodLifecycleFixture
 	static const string GROUP = "SGC_sgcworld01";
 	static const string MARKER = "Nail";
 	static const string PHASE_FILE = "$profile:IsuSurvivor/sgc-lod-lifecycle-phase.txt";
+	static const string EXPECTED_FILE = "$profile:IsuSurvivor/sgc-lod-lifecycle-expected.bin";
 
 	private static string s_LastPhase;
 	private static vector s_Position;
@@ -102,6 +103,13 @@ class SgcLodLifecycleFixture
 		actor.SetHealth01("", "Health", 0.84);
 		actor.GetStatEnergy().Set(3250);
 		actor.GetStatWater().Set(2750);
+		return CaptureExpected(actor);
+	}
+
+	private static bool CaptureExpected(eAIBase actor)
+	{
+		if (!actor || !actor.IsAlive())
+			return false;
 		s_Position = actor.GetPosition();
 		s_Health = actor.GetHealth01("", "Health");
 		s_Energy = actor.GetStatEnergy().Get();
@@ -111,30 +119,73 @@ class SgcLodLifecycleFixture
 		return ReadInventory(actor, s_Inventory);
 	}
 
-	private static bool CheckActor(eAIBase actor)
+	private static bool SaveExpected()
 	{
-		if (!actor || !actor.IsAlive() || CountGroups() != 1)
+		FileSerializer archive = new FileSerializer();
+		if (!archive.Open(EXPECTED_FILE, FileMode.WRITE))
 			return false;
+		bool ok = archive.Write(s_Position) && archive.Write(s_Health) && archive.Write(s_Energy) && archive.Write(s_Water) && archive.Write(s_Inventory.Count());
+		foreach (string key, int count : s_Inventory)
+			ok = ok && archive.Write(key) && archive.Write(count);
+		archive.Close();
+		return ok;
+	}
+
+	private static bool LoadExpected()
+	{
+		FileSerializer archive = new FileSerializer();
+		if (!archive.Open(EXPECTED_FILE, FileMode.READ))
+			return false;
+		int entries;
+		bool ok = archive.Read(s_Position) && archive.Read(s_Health) && archive.Read(s_Energy) && archive.Read(s_Water) && archive.Read(entries) && entries > 0 && entries <= 256;
+		map<string, int> savedInventory = new map<string, int>();
+		for (int index = 0; ok && index < entries; index++)
+		{
+			string key;
+			int count;
+			ok = archive.Read(key) && archive.Read(count) && key != "" && count > 0 && !savedInventory.Contains(key);
+			if (ok)
+				savedInventory.Insert(key, count);
+		}
+		archive.Close();
+		if (ok)
+			s_Inventory = savedInventory;
+		return ok;
+	}
+
+	private static string ActorMismatch(eAIBase actor)
+	{
+		if (!actor || !actor.IsAlive())
+			return "actor_missing_or_dead";
+		if (CountGroups() != 1)
+			return "persistent_group_count_mismatch";
 		eAIGroup group = actor.GetGroup();
 		if (!group || group.m_BaseName != GROUP || group.Count() != 1 || group.GetLeader() != actor)
-			return false;
+			return "persistent_group_identity_mismatch";
 		vector position = actor.GetPosition();
-		if (vector.Distance(position, s_Position) > 1.5 || !SgcSpawnClearance.BodyClear(position, actor))
-			return false;
+		if (vector.Distance(position, s_Position) > 1.5)
+			return "saved_position_mismatch";
+		if (!SgcSpawnClearance.BodyClear(position, actor))
+			return "body_clearance_mismatch";
 		if (Math.AbsFloat(actor.GetHealth01("", "Health") - s_Health) > 0.03)
-			return false;
-		if (Math.AbsFloat(actor.GetStatEnergy().Get() - s_Energy) > 100 || Math.AbsFloat(actor.GetStatWater().Get() - s_Water) > 100)
-			return false;
+			return "health_mismatch";
+		float energy = actor.GetStatEnergy().Get();
+		float water = actor.GetStatWater().Get();
+		if (Math.AbsFloat(energy - s_Energy) > 100 || Math.AbsFloat(water - s_Water) > 100)
+		{
+			Print(string.Format("[SgcLodLifecycleVitals] energy=%1 water=%2 expected_energy=%3 expected_water=%4", energy, water, s_Energy, s_Water));
+			return "vitals_mismatch";
+		}
 		map<string, int> current = new map<string, int>();
 		if (!ReadInventory(actor, current) || !s_Inventory || current.Count() != s_Inventory.Count())
-			return false;
+			return "inventory_shape_mismatch";
 		foreach (string key, int expected : s_Inventory)
 		{
 			int actual;
 			if (!current.Find(key, actual) || actual != expected)
-				return false;
+				return "inventory_contents_mismatch";
 		}
-		return true;
+		return "";
 	}
 
 	private static bool OldBodyPresent()
@@ -236,16 +287,68 @@ class SgcLodLifecycleFixture
 				s_MetabolismStarted = GetGame().GetTime();
 			RecordMetabolism(phase, actor);
 		}
-		else if (phase == "seed" && actor && bodies == 1 && Seed(actor) && CheckActor(actor) && !MarkerOnGround())
-			Result(phase, "pass", "one_owned_inventory");
-		else if (phase == "live" && bodies == 1 && CheckActor(actor) && !MarkerOnGround())
-			Result(phase, "pass", "living_restore_rejected");
-		else if (phase == "absent" && !MarkerOnGround() && SgcSpawnClearance.BodyClear(s_Position, null))
-			Result(phase, "pass", "zero_bodies_groups_or_loose_markers");
-		else if ((phase == "restored" || phase == "duplicate") && bodies == 1 && CheckActor(actor) && !MarkerOnGround())
-			Result(phase, "pass", "one_restored_inventory");
+		else if (phase == "absent" || phase == "cold_empty")
+		{
+			if ((phase == "cold_empty" && !LoadExpected()) || !s_Inventory)
+				Result(phase, "fail", "expected_state_unreadable");
+			else if (actor || bodies != 0 || CountGroups() != 0)
+			{
+				Print(string.Format("[SgcLodLifecycleBodyCount] bodies=%1 persistent_groups=%2", bodies, CountGroups()));
+				Result(phase, "fail", "unexpected_body_or_group");
+			}
+			else if (MarkerOnGround())
+				Result(phase, "fail", "loose_inventory_marker");
+			else if (!SgcSpawnClearance.BodyClear(s_Position, null))
+			{
+				Print(string.Format("[SgcLodLifecycleClearance] position=%1", s_Position));
+				Result(phase, "fail", "saved_position_blocked");
+			}
+			else
+				Result(phase, "pass", "zero_bodies_groups_or_loose_markers");
+		}
+		else if (phase == "exit")
+		{
+			if (!actor && bodies == 0 && CountGroups() == 0 && s_Inventory)
+			{
+				Result(phase, "pass", "isolated_shutdown_requested");
+				GetGame().RequestExit(0);
+			}
+			else
+				Result(phase, "fail", "unsafe_fixture_shutdown");
+		}
+		else if (phase == "capture_checkpoint")
+		{
+			if (bodies == 1 && CountGroups() == 1 && CaptureExpected(actor) && !MarkerOnGround() && SaveExpected())
+				Result(phase, "pass", "checkpoint_state_captured");
+			else
+				Result(phase, "fail", "checkpoint_state_capture_failed");
+		}
+		else if (phase == "seed" || phase == "live" || phase == "restored" || phase == "duplicate")
+		{
+			string mismatch = "native_body_count_mismatch";
+			if (bodies == 1)
+			{
+				mismatch = "seed_inventory_failed";
+				if (phase != "seed" || (actor && Seed(actor)))
+				{
+					mismatch = ActorMismatch(actor);
+					if (mismatch == "" && MarkerOnGround())
+						mismatch = "loose_inventory_marker";
+					if (mismatch == "" && phase == "seed" && !SaveExpected())
+						mismatch = "expected_state_write_failed";
+				}
+			}
+			if (mismatch != "")
+				Result(phase, "fail", mismatch);
+			else if (phase == "seed")
+				Result(phase, "pass", "one_owned_inventory");
+			else if (phase == "live")
+				Result(phase, "pass", "living_restore_rejected");
+			else
+				Result(phase, "pass", "one_restored_inventory");
+		}
 		else
-			Result(phase, "fail", "body_inventory_or_clearance_mismatch");
+			Result(phase, "fail", "unexpected_phase_or_absence_mismatch");
 	}
 }
 
