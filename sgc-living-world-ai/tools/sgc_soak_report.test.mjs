@@ -140,6 +140,42 @@ test('counts observed thread states and uses only adjacent CPU readings', () => 
   ]);
 });
 
+test('keeps startup process telemetry separate from bridge heartbeat timing', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'sgc-startup-soak-'));
+  const scriptLog = 'script_2026-11-29_12-00-00.log';
+  const rpt = 'DayZServer_x64_2026-11-29_12-00-00.RPT';
+  const capture = join(dir, 'soak.jsonl');
+  t.after(async () => {
+    await Promise.all([unlink(join(dir, scriptLog)), unlink(join(dir, rpt)), unlink(capture)]);
+    await rmdir(dir);
+  });
+  const at = second => '2026-11-29T12:00:' + String(second).padStart(2, '0') + '+01:00';
+  const start = { type: 'start', pid: 7, serverStart: at(0), scriptLog, rpt, intervalSeconds: 10 };
+  const sample = (elapsed, uptime, privateMiB) => ({
+    type: 'sample', at: at(elapsed), elapsed, processAgeSeconds: elapsed, uptime, privateMiB,
+  });
+  const writeCapture = samples => writeFile(capture, [start, ...samples, { type: 'end', reason: 'duration' }]
+    .map(row => JSON.stringify(row)).join('\n'));
+  await writeFile(join(dir, scriptLog), '');
+  await writeFile(join(dir, rpt), '');
+
+  await writeCapture([sample(0, null, 200), sample(10, null, 250)]);
+  const early = await reportSoak(capture, dir);
+  assert.equal(early.firstUptime, null);
+  assert.equal(early.bridgeHeartbeatSamples, 0);
+  assert.equal(early.lastProcessAgeSeconds, 10);
+  assert.equal(early.memory.privateMiB.change, 50);
+  assert.deepEqual(early.timings, []);
+
+  await writeCapture([sample(0, 669, 200), sample(10, 669, 250), sample(20, 20, 300), sample(30, 30, 400)]);
+  const recovered = await reportSoak(capture, dir);
+  assert.equal(recovered.firstUptime, 20);
+  assert.equal(recovered.lastUptime, 30);
+  assert.equal(recovered.bridgeHeartbeatSamples, 2);
+  assert.equal(recovered.memory.privateMiB.change, 200);
+  assert.equal(recovered.memory.privateMiBPerHour, 24000);
+});
+
 test('partitions complete frame windows only when their workload observations agree', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'sgc-workload-'));
   const scriptLog = 'script_2026-11-28_12-00-00.log';

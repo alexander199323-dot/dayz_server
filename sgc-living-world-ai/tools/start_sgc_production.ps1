@@ -285,6 +285,38 @@ function Get-BridgeInventory($IdentityMap) {
     }
 }
 
+function Get-BridgeLifecycleSummary($States, [Nullable[DateTime]]$ServerStartedUtc) {
+    $current = @($States | Where-Object {
+        $ServerStartedUtc -and $_.WrittenUtc -ge $ServerStartedUtc -and $_.AgeSeconds -lt 15
+    })
+    $native = @($current | Where-Object { $_.Alive -and $_.Spawned })
+    $lastCommandStatuses = [ordered]@{}
+    foreach ($group in @($native | Where-Object { $_.Action } | Group-Object -Property ActionStatus)) {
+        if ($group.Name) {
+            $lastCommandStatuses[$group.Name] = $group.Count
+        }
+    }
+    [pscustomobject]@{
+        Current = [pscustomobject]@{
+            Snapshots = $current.Count
+            PhysicalAlive = $native.Count
+            Unspawned = @($current | Where-Object { !$_.Spawned }).Count
+            SpawnedReportingDead = @($current | Where-Object { $_.Spawned -and !$_.Alive }).Count
+            Full = @($native | Where-Object { $_.LodTier -eq 1 }).Count
+            Reduced = @($native | Where-Object { $_.LodTier -eq 2 }).Count
+            UnreportedTier = @($native | Where-Object { $_.LodTier -notin 1,2 }).Count
+            VirtualCandidates = @($native | Where-Object VirtualCandidate).Count
+            LastCommandStatuses = [pscustomobject]$lastCommandStatuses
+        }
+        Historical = [pscustomobject]@{
+            Snapshots = $States.Count - $current.Count
+            BeforeServerStart = if ($ServerStartedUtc) {
+                @($States | Where-Object { $_.WrittenUtc -lt $ServerStartedUtc }).Count
+            } else { $null }
+        }
+    }
+}
+
 function Get-ObserverStatus {
     $inventory = Get-ProcessInventory
     $processCount = $inventory.Observers.Count
@@ -693,6 +725,11 @@ function Invoke-SgcProductionController {
     })
 
     if ($CheckOnly) {
+        $serverStartedUtc = $null
+        if ($processInventory.ProductionServers.Count -eq 1 -and $processInventory.ProductionServers[0].CreationDate) {
+            $serverStartedUtc = $processInventory.ProductionServers[0].CreationDate.ToUniversalTime()
+        }
+        $lifecycle = Get-BridgeLifecycleSummary $bridgeInventory.States $serverStartedUtc
         [pscustomobject]@{
             Mode = 'check-only'
             Production = [pscustomobject]@{
@@ -728,7 +765,9 @@ function Invoke-SgcProductionController {
                 Spawned = $bridgeInventory.Spawned
                 Deceased = $bridgeInventory.Deceased
                 IdentityMatches = $bridgeInventory.IdentityMatches
-                Note = 'Snapshot counts are current only when Fresh equals Expected.'
+                Current = $lifecycle.Current
+                Historical = $lifecycle.Historical
+                Note = 'Current snapshots require a confirmed server start and an age under 15 seconds. VirtualCandidates counts diagnostic flags among current living spawned actors.'
             }
             NoProductionActionTaken = $true
         } | ConvertTo-Json -Depth 8

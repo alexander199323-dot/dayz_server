@@ -16,6 +16,7 @@ $serverId = $server[0].Id
 $serverStart = $server[0].StartTime
 $profile = Join-Path $root 'profiles'
 $bridge = Join-Path $profile 'IsuSurvivor'
+$anchorPath = Join-Path $bridge 'state_viktor.json'
 $stamps = @(foreach ($secondsAfterStart in 0..5) {
     $possible = $serverStart.AddSeconds($secondsAfterStart).ToString('yyyy-MM-dd_HH-mm-ss')
     if (Test-Path -LiteralPath (Join-Path $profile "DayZServer_x64_$possible.RPT") -PathType Leaf) { $possible }
@@ -168,7 +169,13 @@ try {
         $population = $null
         $heartbeat = $null
         try { $population = (Invoke-RestMethod "http://127.0.0.1:$ObserverPort/api/agents" -TimeoutSec 2).population } catch {}
-        try { $heartbeat = Get-Content -LiteralPath (Join-Path $bridge 'state_viktor.json') -Raw | ConvertFrom-Json } catch {}
+        try {
+            $anchor = Get-Item -LiteralPath $anchorPath
+            $age = ([DateTime]::UtcNow - $anchor.LastWriteTimeUtc).TotalSeconds
+            if ($anchor.LastWriteTimeUtc -ge $serverStart.ToUniversalTime() -and $age -ge 0 -and $age -lt 15) {
+                $heartbeat = Get-Content -LiteralPath $anchorPath -Raw | ConvertFrom-Json
+            }
+        } catch {}
         $rptBytes = Read-SharedLength (Join-Path $profile "DayZServer_x64_$stamp.RPT")
         $errorBytes = Read-SharedLength (Join-Path $profile "error_$stamp.log")
         $cpu = $current.TotalProcessorTime.TotalSeconds
@@ -203,6 +210,7 @@ try {
         }
         $sample = [ordered]@{
             type = 'sample'; at = $at.ToString('o'); elapsed = [math]::Round($elapsed, 3); uptime = $heartbeat.uptime
+            processAgeSeconds = [math]::Round(($at.UtcDateTime - $serverStart.ToUniversalTime()).TotalSeconds, 3)
             privateMiB = [math]::Round($current.PrivateMemorySize64 / 1MB); workingMiB = [math]::Round($current.WorkingSet64 / 1MB)
             serverCores = $cores; threadCount = $threads.Count; busyThreads = @($hot); availableMiB = $memory.AvailableMBytes
             committedMiB = $committed

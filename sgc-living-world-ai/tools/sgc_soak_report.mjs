@@ -200,30 +200,39 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   const start = rows[0];
   const end = rows.at(-1);
   const samples = rows.filter(row => row.type === 'sample');
-  const heartbeats = samples.filter(row => Number.isFinite(row.uptime));
-  if (start?.type !== 'start' || heartbeats.length < 2
+  if (start?.type !== 'start' || !samples.length
     || !scriptLogName.test(start.scriptLog)
     || start.rpt !== 'DayZServer_x64_' + start.scriptLog.slice(7, -4) + '.RPT') {
-    throw new Error('Expected an SGC soak log with at least two bridge heartbeats and matching DayZ log names.');
+    throw new Error('Expected an SGC soak log with process samples and matching DayZ log names.');
+  }
+  const heartbeats = [];
+  for (const row of samples) {
+    if (!Number.isFinite(row.uptime)) continue;
+    const previous = heartbeats.at(-1);
+    // Legacy captures can begin with the previous process's frozen heartbeat.
+    if (previous && row.uptime < previous.uptime) heartbeats.length = 0;
+    heartbeats.push(row);
   }
 
   const logFiles = await resolveCaptureLogs(start, profilePath);
   const script = join(profilePath, logFiles.scriptLog);
-  const first = heartbeats[0].uptime;
-  const last = heartbeats.at(-1).uptime;
+  const first = heartbeats[0]?.uptime ?? null;
+  const last = heartbeats.at(-1)?.uptime ?? null;
   const windows = [];
   const timingClock = logClock(start.serverStart);
-  for await (const frame of readFrameWindows(script)) {
-    if (frame.end > last) break;
-    if (!frame.clock) continue;
-    const until = timingClock(frame.clock);
-    if (frame.end - frame.seconds < first) continue;
-    const from = until - frame.seconds * 1000;
-    windows.push({ ...frame, until, from, worstGap: worstGapRange(frame, from, until), clutter: 0, pond: 0, physicsErrors: 0,
-      storageHitches: { count: 0, totalMs: 0, maxMs: 0 } });
+  if (heartbeats.length >= 2 && last > first) {
+    for await (const frame of readFrameWindows(script)) {
+      if (frame.end > last) break;
+      if (!frame.clock) continue;
+      const until = timingClock(frame.clock);
+      if (frame.end - frame.seconds < first) continue;
+      const from = until - frame.seconds * 1000;
+      windows.push({ ...frame, until, from, worstGap: worstGapRange(frame, from, until), clutter: 0, pond: 0, physicsErrors: 0,
+        storageHitches: { count: 0, totalMs: 0, maxMs: 0 } });
+    }
   }
 
-  const lastRelevantLogTime = (windows.at(-1)?.until ?? Date.parse(heartbeats.at(-1).at)) + 60000;
+  const lastRelevantLogTime = (windows.at(-1)?.until ?? Date.parse(samples.at(-1).at)) + 60000;
   const scriptClock = logClock(start.serverStart);
   let firstBridge;
   for await (const line of lines(script)) {
@@ -327,8 +336,12 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
     physicsErrors: window.physicsErrors,
     expansionStorageHitches: window.storageHitches.count,
   }));
-  const uptimeHours = (last - first) / 3600;
-  const privateMiB = memoryChange(heartbeats, 'privateMiB');
+  const processSamples = samples.filter(row => Number.isFinite(row.processAgeSeconds));
+  const firstProcessAgeSeconds = processSamples[0]?.processAgeSeconds ?? null;
+  const lastProcessAgeSeconds = processSamples.at(-1)?.processAgeSeconds ?? null;
+  const sampledDuration = samples.at(-1).elapsed - samples[0].elapsed;
+  const uptimeHours = (sampledDuration > 0 ? sampledDuration : last - first) / 3600;
+  const privateMiB = memoryChange(samples, 'privateMiB');
   const sampledPlayers = samples.filter(row => Number.isInteger(row.players));
   const hostCounters = reportHostCounters(samples);
   const serverProcess = reportProcessIo(samples);
@@ -342,13 +355,14 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   return {
     pid: start.pid, pboSha256: start.pboSha256, logFiles, completed: end.type === 'end' && end.reason === 'duration',
     reason: end.type === 'end' ? end.reason : 'incomplete_capture', samples: samples.length, firstUptime: first, lastUptime: last,
+    bridgeHeartbeatSamples: heartbeats.length, firstProcessAgeSeconds, lastProcessAgeSeconds,
     roster: distribution(samples.map(row => row.live)), humanPlayers: distribution(sampledPlayers.map(row => row.players)),
     localClientObserved: samples.some(row => row.localClient), diagnosticObserved: samples.some(row => row.diagnostic),
     ...(rustReadings.length > 0 && { rustClient: { observedSamples: rustReadings.filter(row => row.rustClient).length,
       statusSamples: rustReadings.length, privateMiB: distribution(rustReadings.map(row => row.rustPrivateMiB)),
       workingMiB: distribution(rustReadings.map(row => row.rustWorkingMiB)) } }),
     reuseMs: [...new Set(windows.map(row => row.nearbyReuseMs))],
-    memory: { privateMiB, workingMiB: memoryChange(samples, 'workingMiB'), privateMiBPerHour: privateMiB ? round(privateMiB.change / uptimeHours) : null,
+    memory: { privateMiB, workingMiB: memoryChange(samples, 'workingMiB'), privateMiBPerHour: privateMiB && uptimeHours > 0 ? round(privateMiB.change / uptimeHours) : null,
       committedMiB: memoryChange(samples, 'committedMiB'), availableMiB: distribution(samples.map(row => row.availableMiB)) },
     io: { hardFaultReadOperationsPerSecond: distribution(samples.map(row => row.pageReadsPerSecond)),
       readsPerSecond: distribution(samples.map(row => row.diskReadsPerSecond)), writesPerSecond: distribution(samples.map(row => row.diskWritesPerSecond)),

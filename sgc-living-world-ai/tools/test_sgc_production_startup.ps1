@@ -19,6 +19,37 @@ $beforeStartBat = (Get-FileHash -LiteralPath $startBat -Algorithm SHA256).Hash
 $beforeConfig = (Get-FileHash -LiteralPath $serverConfig -Algorithm SHA256).Hash
 $beforeServers = @(Get-Process -Name DayZServer_x64 -ErrorAction SilentlyContinue).Count
 
+$parseErrors = $null
+$controllerAst = [Management.Automation.Language.Parser]::ParseFile($controller, [ref]$null, [ref]$parseErrors)
+if ($parseErrors) { throw 'Production controller did not parse.' }
+$summaryFunction = $controllerAst.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-BridgeLifecycleSummary'
+}, $false)
+if (!$summaryFunction) { throw 'Snapshot lifecycle summary is missing.' }
+. ([scriptblock]::Create($summaryFunction.Extent.Text))
+$boot = [datetime]::new(2026, 11, 29, 16, 0, 0, [DateTimeKind]::Utc)
+$snapshots = @(
+    [pscustomobject]@{ WrittenUtc=$boot.AddSeconds(-1); AgeSeconds=12; Alive=$false; Spawned=$true },
+    [pscustomobject]@{ WrittenUtc=$boot.AddSeconds(1); AgeSeconds=10; Alive=$true; Spawned=$true; LodTier=2
+        VirtualCandidate=$true; Action='move_to'; ActionStatus='running' },
+    [pscustomobject]@{ WrittenUtc=$boot.AddSeconds(2); AgeSeconds=9; Alive=$false; Spawned=$false },
+    [pscustomobject]@{ WrittenUtc=$boot.AddSeconds(4); AgeSeconds=7; Alive=$false; Spawned=$true },
+    [pscustomobject]@{ WrittenUtc=$boot; AgeSeconds=15; Alive=$true; Spawned=$true; LodTier=1 }
+)
+$summary = Get-BridgeLifecycleSummary $snapshots $boot
+if ($summary.Current.Snapshots -ne 3 -or $summary.Current.PhysicalAlive -ne 1 -or
+    $summary.Current.Unspawned -ne 1 -or $summary.Current.SpawnedReportingDead -ne 1 -or
+    $summary.Current.Full -ne 0 -or $summary.Current.Reduced -ne 1 -or
+    $summary.Current.VirtualCandidates -ne 1 -or $summary.Current.LastCommandStatuses.running -ne 1 -or
+    $summary.Historical.Snapshots -ne 2 -or $summary.Historical.BeforeServerStart -ne 1) {
+    throw 'Snapshot lifecycle summary mixed old, unspawned or current actor states.'
+}
+$offline = Get-BridgeLifecycleSummary $snapshots $null
+if ($offline.Current.Snapshots -ne 0 -or $offline.Historical.Snapshots -ne $snapshots.Count) {
+    throw 'Snapshots should stay historical when the native server epoch is unknown.'
+}
+
 $json = & $controller -CheckOnly -ProjectRoot $project
 $result = ($json -join "`n") | ConvertFrom-Json
 if ($result.Mode -ne 'check-only' -or !$result.NoProductionActionTaken) {
@@ -26,6 +57,10 @@ if ($result.Mode -ne 'check-only' -or !$result.NoProductionActionTaken) {
 }
 if ($result.Production.PlayerQuery -notmatch '^skipped;') {
     throw 'CheckOnly unexpectedly requires a successful production player query.'
+}
+if ($null -eq $result.SnapshotInventory.Current -or $null -eq $result.SnapshotInventory.Historical -or
+    $result.SnapshotInventory.Current.Snapshots + $result.SnapshotInventory.Historical.Snapshots -ne $result.SnapshotInventory.Present) {
+    throw 'CheckOnly did not partition all saved roster snapshots.'
 }
 if (!$result.Inference.Primary.Healthy -or $result.Inference.Primary.Model -ne 'sgc-qwen3-8b' -or
     $result.Inference.Primary.ProcessCount -ne 1 -or
@@ -72,6 +107,7 @@ try {
     ProductionQuerySkipped = $true
     ProductionActionTaken = $false
     ConcurrentControllerRejected = $true
+    SnapshotLifecyclePartitionVerified = $true
     ExistingProcessConflictsReported = @($result.Production.ProcessConflicts).Count
     InstalledPboUnchanged = $true
 } | ConvertTo-Json -Compress
