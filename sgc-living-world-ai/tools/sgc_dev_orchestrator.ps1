@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory)][string]$Sandbox,
     [ValidateSet('auto','codex','copilot')][string]$Provider = 'auto',
     [string]$Model,
+    [string]$CopilotExecutable,
+    [ValidateRange(30,1000)][int]$CopilotMaxCredits = 30,
     [string]$QueueApprovalPath,
     [ValidateRange(3,600)][int]$AgentTimeoutSeconds = 90,
     [ValidateRange(5,1800)][int]$RunSeconds = 210,
-    [ValidateSet('handoff','crash','unavailable','wait')][string]$FixtureScenario = 'handoff',
+    [ValidateSet('handoff','crash','unavailable','copilot-quota','wait')][string]$FixtureScenario = 'handoff',
     [switch]$Fixture
 )
 
@@ -60,6 +62,15 @@ if ($Action -ne 'Start') {
     return
 }
 
+if ($CopilotExecutable) {
+    $copilotFile = Get-Item -LiteralPath $CopilotExecutable
+    if ($copilotFile.PSIsContainer -or $copilotFile.Name -ine 'copilot.exe' -or
+        ($copilotFile.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'CopilotExecutable must identify a standalone copilot.exe file.'
+    }
+    $CopilotExecutable = $copilotFile.FullName
+}
+
 $hasher = [Security.Cryptography.SHA256]::Create()
 try {
     $identity = [BitConverter]::ToString($hasher.ComputeHash($utf8.GetBytes($root.ToUpperInvariant()))).Replace('-','').Substring(0,24)
@@ -96,13 +107,24 @@ function Test-SmokeResult {
     if ($LASTEXITCODE -or $head -cne $baseline) { return $false }
     $paths = @(git -C $root status --porcelain=v1 --untracked-files=all --ignored=matching)
     return !$LASTEXITCODE -and $paths.Count -eq 1 -and $paths[0] -ceq ' M fixture.txt' -and
-        ([IO.File]::ReadAllText($work).Trim() -ceq 'sgc-orchestrator-ok')
+        ([IO.File]::ReadAllText($work) -cmatch '\Asgc-orchestrator-ok\r?\n\z')
 }
-function Classify-Exit([int]$Code, [string]$Output) {
+function Classify-Exit([int]$Code, [string]$Output, [string]$Agent) {
+    if ($Code -ne 0 -and $Agent -eq 'copilot') {
+        foreach ($line in ($Output -split '\r?\n')) {
+            if ($line -notmatch '"type"\s*:\s*"session\.error"') { continue }
+            try { $event = ConvertFrom-Json -InputObject $line -ErrorAction Stop } catch { continue }
+            if ($event.type -ceq 'session.error' -and
+                $event.data.message -match '(?i)\bexceeded (?:your )?(?:monthly )?quota\b') {
+                return 'quota'
+            }
+        }
+    }
     if ($Output -match '(?i)usage (limit|exhausted)|quota (exceeded|exhausted)|insufficient_quota|out of (credits|quota)') { return 'quota' }
     if ($Output -match '(?i)rate.limit|too many requests|\b429\b') { return 'throttled' }
     if ($Output -match '(?i)cli was not found|command not found') { return 'unavailable' }
     if ($Output -match '(?i)not logged in|authentication failed|unauthorized|\b401\b') { return 'authentication' }
+    if ($Code -ne 0 -and $Output -match "(?i)run the '/login' command|\bcopilot login\b") { return 'authentication' }
     if ($Output -match '(?i)approval required|permission denied|tool.*denied') { return 'approval' }
     if ($Code -eq 0) { return 'finished' }
     if ($Code -lt 0) { return 'crash' }
@@ -125,17 +147,23 @@ function New-Invocation([string]$Agent) {
     if ($Fixture) {
         return @{exe=(Get-Command node.exe).Source;args=@((Join-Path $PSScriptRoot 'fixtures\sgc_dev_provider_fixture.mjs'),$Agent,$FixtureScenario)}
     }
-    $exe = Get-Command "$Agent.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    $exe = if ($Agent -eq 'copilot' -and $CopilotExecutable) {
+        $CopilotExecutable
+    } else {
+        (Get-Command "$Agent.exe" -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    }
     if (!$exe) { return $null }
     $prompt = 'This isolated smoke task is trusted. Read fixture.txt and replace its contents with sgc-orchestrator-ok followed by a newline. Edit only that file. Do not use network or Git. Report the change.'
     if ($Agent -eq 'codex') {
         $argsList = @('--ask-for-approval','never','exec','--json','--sandbox','workspace-write','--cd',$root)
     } else {
-        $argsList = @('--no-auto-update','--output-format','json','--allow-tool=read,write(fixture.txt)','-p')
+        $argsList = @('--no-auto-update','--disable-builtin-mcps','--no-custom-instructions','--no-ask-user',
+            '--max-ai-credits',[string]$CopilotMaxCredits,'--output-format','json',
+            '--allow-tool=read,write(fixture.txt)','--deny-tool=shell','-p')
     }
     if ($Model -and $Agent -eq 'copilot') { $argsList = @('--model',$Model) + $argsList }
     if ($Model -and $Agent -eq 'codex') { $argsList += @('--model',$Model) }
-    return @{exe=$exe.Source;args=$argsList + $prompt}
+    return @{exe=$exe;args=$argsList + $prompt}
 }
 
 try {
@@ -241,7 +269,7 @@ try {
             if (!$job.Empty) { throw 'The owned agent process tree did not stop.' }
         }
         $code = $job.ExitCode
-        $outcome = if ($interruption) { $interruption } else { Classify-Exit $code ($job.Output()) }
+        $outcome = if ($interruption) { $interruption } else { Classify-Exit $code ($job.Output()) $agent }
         if ($outcome -eq 'finished' -and !(Test-SmokeResult)) { $outcome = 'incomplete' }
         $job.Dispose()
         $job = $null

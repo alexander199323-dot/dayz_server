@@ -1,5 +1,9 @@
 [CmdletBinding()]
-param([switch]$LiveCodex)
+param(
+    [switch]$LiveCodex,
+    [switch]$LiveCopilot,
+    [string]$CopilotExecutable
+)
 
 $ErrorActionPreference = 'Stop'
 $controller = Join-Path $PSScriptRoot 'sgc_dev_orchestrator.ps1'
@@ -72,6 +76,16 @@ foreach ($scenario in 'handoff','crash','unavailable') {
     }
 }
 
+$root = New-Sandbox 'copilot-quota'
+& $controller -Action Start -Sandbox $root -Fixture -FixtureScenario copilot-quota -RunSeconds 15
+$state = Get-State $root
+Assert-That ($state.status -eq 'standby' -and $state.attempts.Count -eq 2 -and
+    $state.attempts[1].agent -eq 'copilot' -and $state.attempts[1].outcome -eq 'quota' -and
+    $state.attempts[1].retryAfter -and $state.changes -eq 0) 'The structured Copilot quota response did not preserve a clean standby checkpoint.'
+& $controller -Action Start -Sandbox $root -Fixture -FixtureScenario copilot-quota -RunSeconds 15 | Out-Null
+Assert-That ((Get-State $root).attempts.Count -eq 2) 'The Copilot quota response allowed an immediate retry.'
+Write-Output 'PASS structured Copilot quota and cooldown'
+
 $root = New-Sandbox 'controls'
 & $controller -Action Pause -Sandbox $root
 $supervisor = Start-WaitFixture $root
@@ -117,4 +131,15 @@ if ($LiveCodex) {
     $state = Get-State $root
     Assert-That ($state.status -eq 'verified' -and $state.agent -eq 'codex') ('Real Codex did not verify. Inspect status for ' + (Split-Path -Leaf $root))
     Write-Output ('PASS real Codex on ' + (Split-Path -Leaf $root))
+}
+
+if ($LiveCopilot) {
+    $root = New-Sandbox 'live-copilot'
+    & $controller -Action Start -Sandbox $root -Provider copilot -CopilotExecutable $CopilotExecutable -AgentTimeoutSeconds 90 -RunSeconds 100
+    $state = Get-State $root
+    if ($state.status -ne 'verified' -or $state.agent -ne 'copilot') {
+        $attempt = $state.attempts | Select-Object -Last 1
+        throw ('Real Copilot did not verify. Outcome: ' + $attempt.outcome + '. Sandbox: ' + (Split-Path -Leaf $root))
+    }
+    Write-Output ('PASS real Copilot on ' + (Split-Path -Leaf $root))
 }

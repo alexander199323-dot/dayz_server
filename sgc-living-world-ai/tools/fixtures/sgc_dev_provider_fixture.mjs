@@ -7,6 +7,13 @@ const [, , agent, scenario] = process.argv;
 if (scenario === 'unavailable') {
   console.error('command not found');
   process.exitCode = 3;
+} else if (scenario === 'copilot-quota') {
+  if (agent === 'codex') {
+    console.error('command not found');
+  } else {
+    console.log(JSON.stringify({ type: 'session.error', data: { message: 'You have exceeded your monthly quota' } }));
+  }
+  process.exitCode = 1;
 } else if (scenario === 'wait') {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   await writeFile('.git/sgc-dev-fixture-child', String(child.pid));

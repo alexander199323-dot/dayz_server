@@ -9,6 +9,7 @@ Run the PowerShell test from the repository root. It creates disposable Git repo
 ```powershell
 & .\tools\test_sgc_dev_orchestrator.ps1
 & .\tools\test_sgc_dev_orchestrator.ps1 -LiveCodex
+& .\tools\test_sgc_dev_orchestrator.ps1 -LiveCopilot -CopilotExecutable $copilotExecutable
 node --test .\tools\sgc_dev_queue.test.mjs
 ```
 
@@ -32,4 +33,6 @@ The sandbox supports `ORCH-MVP` only. The queue passes locally approved IDs and 
 
 ## Local verification and remaining checks
 
-The Windows fixtures and the real authenticated Codex smoke passed on the development host. The standalone Copilot CLI and its authenticated smoke, a live authenticated assigned issue, and a report to that issue still need verification. The prototype runs in dedicated scratch checkouts. Shared-source dispatch, session continuation, issue reporting and unattended operation remain disabled.
+The Windows fixtures and the real authenticated Codex smoke passed on the development host. Use the standalone Copilot executable with its full path if the VS Code shim appears first on PATH. The sandbox uses the CLI's selective approval options and caps a run at 30 AI credits by default. The signed GitHub CLI 1.0.117 returned an authentication refusal before sign-in. The supervisor entered standby after one attempt with a clean checkout. After owner-approved OAuth sign-in, the CLI reached its model service and received a monthly quota error before it could edit the file. The sandbox test replays the structured error and verifies cooldown without calling the provider. [GitHub Copilot CLI authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)
+
+The authenticated Copilot edit, a live authenticated assignment and a reviewed issue report still need verification. The prototype runs in dedicated scratch checkouts. Shared-source dispatch, session continuation, issue reporting and unattended operation remain disabled.
