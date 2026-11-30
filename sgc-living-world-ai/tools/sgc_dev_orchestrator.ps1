@@ -84,6 +84,9 @@ $providers = if ($Provider -eq 'auto') { @('codex','copilot') } else { @($Provid
 $results = [Collections.Generic.List[object]]::new()
 $attempts = @{}
 $assignment = $null
+$queueGated = [bool]$QueueApprovalPath
+$queueReason = $null
+$queueRetryAt = $null
 $baseline = git -C $root rev-parse --verify HEAD
 if ($LASTEXITCODE) { throw 'The sandbox requires a committed baseline.' }
 $tracked = @(git -C $root ls-tree -r --name-only $baseline)
@@ -99,6 +102,7 @@ function Save-Status([string]$Status,[string]$Agent,[int]$OwnedPid = 0) {
         started=$began.ToString('o'); checkpoint=[DateTimeOffset]::UtcNow.ToString('o')
         changes=$changed.Count; fixtureChanged=($changed -contains ' M fixture.txt')
         baseline=$baseline; approvedIssue=$assignment
+        queueGated=$queueGated; queueReason=$queueReason; queueRetryAt=$queueRetryAt
         verification=($Status -eq 'verified'); attempts=@($results.ToArray())
     })
 }
@@ -179,19 +183,12 @@ try {
     }
     if ($last) {
         $assignment = $last.approvedIssue
+        $queueGated = $queueGated -or $last.queueGated -or [bool]$assignment
+        $queueReason = $last.queueReason
+        $queueRetryAt = $last.queueRetryAt
         foreach ($previous in @($last.attempts)) {
             if ($previous) { $results.Add($previous) }
         }
-    }
-    if ($QueueApprovalPath -and !$assignment) {
-        $queue = node (Join-Path $PSScriptRoot 'sgc_dev_queue.mjs') $QueueApprovalPath | ConvertFrom-Json
-        if ($LASTEXITCODE -or $queue.status -ne 'ok') { Save-Status 'queue_waiting' ''; return }
-        $next = $queue.assignments | Select-Object -First 1
-        if (!$next -or $next.taskId -ne $task) {
-            Save-Status 'queue_waiting' ''
-            return
-        }
-        $assignment = $next.number
     }
     Add-Type -Path (Join-Path $PSScriptRoot 'sgc_dev_job.cs')
     $deadline = $began.AddSeconds($RunSeconds)
@@ -238,6 +235,55 @@ try {
             $delay = Get-RetryDelay $agent 'unavailable'
             $results.Add([ordered]@{agent=$agent;outcome='unavailable';at=$now.ToString('o');retryAfter=$now.AddMinutes($delay).ToString('o')})
             continue
+        }
+        if ($queueGated) {
+            if (!$QueueApprovalPath) {
+                $queueReason = 'approval_path_required'
+                Save-Status 'queue_waiting' ''
+                return
+            }
+            if ($queueRetryAt -and [DateTimeOffset]::Parse($queueRetryAt) -gt $now) {
+                Save-Status 'queue_waiting' ''
+                return
+            }
+            $queueArgs = @((Join-Path $PSScriptRoot 'sgc_dev_queue.mjs'), $QueueApprovalPath)
+            if ($assignment) { $queueArgs += [string]$assignment }
+            $rawQueue = node @queueArgs
+            $queue = if (!$LASTEXITCODE -and $rawQueue) { $rawQueue | ConvertFrom-Json }
+            $queueRetryAt = $null
+            if (!$queue -or $queue.status -ne 'ok') {
+                $queueReason = if ($queue) { $queue.status } else { 'queue_check_failed' }
+                if ($queueReason -in 'throttled','offline') {
+                    $delay = 60
+                    if ($queueReason -eq 'throttled') {
+                        $delay = 600
+                        $requestedDelay = 0
+                        if ([int]::TryParse([string]$queue.retryAfterSeconds, [ref]$requestedDelay)) {
+                            $delay = [Math]::Max(60, $requestedDelay)
+                        }
+                    }
+                    $queueRetryAt = [DateTimeOffset]::UtcNow.AddSeconds($delay).ToString('o')
+                }
+                Save-Status 'queue_waiting' ''
+                return
+            }
+            $next = $queue.assignments | Where-Object {
+                $_.taskId -ceq $task -and (!$assignment -or $_.number -eq $assignment)
+            } | Select-Object -First 1
+            if (!$next) {
+                $queueReason = 'assignment_not_eligible'
+                Save-Status 'queue_waiting' ''
+                return
+            }
+            $assignment = $next.number
+            $queueReason = $null
+            Save-Status 'dispatching' $agent
+            $control = Read-JsonFile $controlFile
+            if ($control.action -in 'Stop','Pause') {
+                $attempts.Remove($agent)
+                continue
+            }
+            if ([DateTimeOffset]::UtcNow -ge $deadline) { break }
         }
         $queueToken = [Environment]::GetEnvironmentVariable('SGC_GITHUB_TOKEN')
         try {

@@ -31,6 +31,8 @@ The read-only queue accepts a local approval file with `trustedAuthors` entries 
 
 The sandbox supports `ORCH-MVP` only. The queue passes locally approved IDs and priority to the supervisor. It does not send remote issue text to workers. The credential is removed from the worker's environment before launch.
 
+For a queue-gated sandbox, supply the approval file on every start. Before each new worker, including a handoff, the supervisor rechecks the original issue and its local approval. A removed approval or closed issue leaves the work on disk. A transient outage or throttle records a retry time in the checkpoint. Start again after that time to recheck the same assignment. Verified work returns the saved result without polling the queue or dispatching a worker.
+
 ## Local verification and remaining checks
 
 The Windows fixtures and the real authenticated Codex smoke passed on the development host. Use the standalone Copilot executable with its full path if the VS Code shim appears first on PATH. The sandbox uses the CLI's selective approval options and caps a run at 30 AI credits by default. The signed GitHub CLI 1.0.117 returned an authentication refusal before sign-in. The supervisor entered standby after one attempt with a clean checkout. After owner-approved OAuth sign-in, the CLI reached its model service and received a monthly quota error before it could edit the file. The sandbox test replays the structured error and verifies cooldown without calling the provider. [GitHub Copilot CLI authentication](https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli)

@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 const issuesUrl = 'https://api.github.com/repos/alexander199323-dot/dayz_server/issues?state=open&labels=sgc-ready&per_page=50';
 const taskPattern = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/;
 
-export async function readApprovedAssignments({ approvedIssues, trustedAuthors, completedTasks = [], token, fetcher = fetch }) {
+export async function readApprovedAssignments({ approvedIssues, trustedAuthors, completedTasks = [], retainedIssue, token, fetcher = fetch }) {
   const authors = new Map(trustedAuthors.map(({ id, login }) => [id, login]));
   if (!token || !authors.size || [...authors].some(([id, login]) =>
     !Number.isSafeInteger(id) || id <= 0 || typeof login !== 'string' || !/^[A-Za-z0-9-]+$/.test(login))) {
@@ -18,11 +18,16 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
     }
     approvals.set(number, { taskId, priority });
   }
+  if (retainedIssue !== undefined && (!Number.isSafeInteger(retainedIssue) || retainedIssue <= 0)) {
+    throw new Error('Retained issue must be a positive issue number.');
+  }
   if (!approvals.size) return { status: 'no_approvals', assignments: [] };
+  if (retainedIssue !== undefined && !approvals.has(retainedIssue)) return { status: 'ok', assignments: [] };
 
   let response;
   try {
-    response = await fetcher(issuesUrl, {
+    const url = retainedIssue === undefined ? issuesUrl : issuesUrl.split('?')[0] + '/' + retainedIssue;
+    response = await fetcher(url, {
       headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28' },
       redirect: 'error',
       signal: AbortSignal.timeout(8000),
@@ -42,7 +47,12 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
   }
   let issues;
   try { issues = await response.json(); } catch { return { status: 'invalid_response', assignments: [] }; }
-  if (!Array.isArray(issues) || issues.length > 50) return { status: 'invalid_response', assignments: [] };
+  if (retainedIssue !== undefined) {
+    if (issues?.number !== retainedIssue) return { status: 'invalid_response', assignments: [] };
+    issues = [issues];
+  } else if (!Array.isArray(issues) || issues.length > 50) {
+    return { status: 'invalid_response', assignments: [] };
+  }
 
   const completed = new Set(completedTasks);
   const assignments = [];
@@ -51,7 +61,7 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
     if (!approval || completed.has(approval.taskId) || issue.pull_request || issue.state !== 'open') continue;
     const author = authors.get(issue.user?.id);
     if (!author || issue.user.login !== author || !['OWNER', 'MEMBER', 'COLLABORATOR'].includes(issue.author_association)
-      || !issue.labels?.some(({ name }) => name === 'sgc-ready')) continue;
+      || !Array.isArray(issue.labels) || !issue.labels.some(label => label?.name === 'sgc-ready')) continue;
     if (typeof issue.title !== 'string' || !issue.title.startsWith('[' + approval.taskId + ']')) continue;
     assignments.push({ number: issue.number, taskId: approval.taskId, priority: approval.priority });
   }
@@ -70,6 +80,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       approvedIssues: config.approvedIssues,
       trustedAuthors: config.trustedAuthors,
       completedTasks: config.completedTasks,
+      retainedIssue: process.argv[3] === undefined ? undefined : Number(process.argv[3]),
       token: process.env.SGC_GITHUB_TOKEN,
     });
     console.log(JSON.stringify(result));

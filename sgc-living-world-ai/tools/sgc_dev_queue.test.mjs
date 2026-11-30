@@ -63,3 +63,28 @@ test('fails closed and can fetch again after network failure or throttling', asy
   const recovered = await readApprovedAssignments({ ...config, fetcher: async () => fakeResponse([issue(2, 'ORCH-MVP')]) });
   assert.equal(recovered.assignments.length, 1);
 });
+
+test('revalidates an exact retained issue and rejects revoked or replaced assignments', async () => {
+  const result = await readApprovedAssignments({
+    ...config, retainedIssue: 3,
+    fetcher: async url => {
+      assert.equal(new URL(url).pathname, '/repos/alexander199323-dot/dayz_server/issues/3');
+      return fakeResponse(issue(3, 'ORCH-MVP'));
+    },
+  });
+  assert.deepEqual(result.assignments, [{ number: 3, taskId: 'ORCH-MVP', priority: 2 }]);
+  const closed = await readApprovedAssignments({
+    ...config, retainedIssue: 3,
+    fetcher: async () => fakeResponse(issue(3, 'ORCH-MVP', { state: 'closed' })),
+  });
+  assert.deepEqual(closed, { status: 'ok', assignments: [] });
+  const replaced = await readApprovedAssignments({
+    ...config, retainedIssue: 3, fetcher: async () => fakeResponse(issue(2, 'ORCH-MVP')),
+  });
+  assert.equal(replaced.status, 'invalid_response');
+  const revoked = await readApprovedAssignments({
+    ...config, approvedIssues: approvedIssues.filter(item => item.number !== 3), retainedIssue: 3,
+    fetcher: async () => assert.fail('Revoked approval should not trigger a fetch'),
+  });
+  assert.deepEqual(revoked, { status: 'ok', assignments: [] });
+});

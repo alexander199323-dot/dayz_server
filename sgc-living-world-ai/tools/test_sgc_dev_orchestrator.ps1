@@ -86,6 +86,52 @@ Assert-That ($state.status -eq 'standby' -and $state.attempts.Count -eq 2 -and
 Assert-That ((Get-State $root).attempts.Count -eq 2) 'The Copilot quota response allowed an immediate retry.'
 Write-Output 'PASS structured Copilot quota and cooldown'
 
+& {
+    $root = New-Sandbox 'queue-resume'
+    $probe = [pscustomobject]@{ Calls = 0; Mode = 'throttled'; Issue = 3 }
+    function node {
+        $probe.Calls++
+        if ($probe.Calls -eq 1) {
+            Assert-That ($args.Count -eq 2) 'Unexpected retained issue on first dispatch.'
+            '{"status":"ok","assignments":[{"number":9,"taskId":"BLD-10"},{"number":3,"taskId":"ORCH-MVP"}]}'
+        } else {
+            Assert-That ($args[2] -eq '3') 'The handoff lost the original issue number.'
+            if ($probe.Mode -eq 'throttled') {
+                '{"status":"throttled","assignments":[],"retryAfterSeconds":360}'
+            } else {
+                @{status='ok';assignments=@(@{number=$probe.Issue;taskId='ORCH-MVP'})} | ConvertTo-Json -Compress
+            }
+        }
+        $global:LASTEXITCODE = 0
+    }
+    $run = @{Action='Start';Sandbox=$root;Fixture=$true;RunSeconds=15}
+    $approval = Join-Path $root '.git\fixture-approval.json'
+    & $controller @run -QueueApprovalPath $approval
+    $held = Get-State $root
+    Assert-That ($held.status -eq 'queue_waiting' -and $held.approvedIssue -eq 3 -and $held.queueReason -eq 'throttled' -and
+        $held.queueRetryAt -and $held.attempts.Count -eq 1 -and $held.fixtureChanged) 'Throttling did not retain the first worker and its dirty state.'
+    & $controller @run -QueueApprovalPath $approval
+    Assert-That ($probe.Calls -eq 2) 'A repeated start ignored the queue backoff.'
+    & $controller @run
+    Assert-That ((Get-State $root).queueReason -eq 'approval_path_required') 'Omitting the approval file bypassed the queue.'
+    $held.queueRetryAt = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o')
+    $held | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root '.git\sgc-dev-status.json') -Encoding UTF8
+    $probe.Mode = 'available'
+    $probe.Issue = 2
+    & $controller @run -QueueApprovalPath $approval
+    $different = Get-State $root
+    Assert-That ($different.queueReason -eq 'assignment_not_eligible' -and $different.approvedIssue -eq 3 -and
+        $different.attempts.Count -eq 1 -and $different.fixtureChanged) 'A different issue replaced the held assignment.'
+    $probe.Issue = 3
+    & $controller @run -QueueApprovalPath $approval
+    $verified = Get-State $root
+    Assert-That ($verified.status -eq 'verified' -and $verified.agent -eq 'copilot' -and
+        $verified.approvedIssue -eq 3 -and $verified.attempts.Count -eq 2) 'The queued handoff did not resume the retained issue.'
+    & $controller @run -QueueApprovalPath $approval | Out-Null
+    Assert-That ($probe.Calls -eq 4 -and (Get-State $root).attempts.Count -eq 2) 'Verified work polled or dispatched again.'
+    Write-Output 'PASS queue authorization, throttling and same-issue handoff'
+}
+
 $root = New-Sandbox 'controls'
 & $controller -Action Pause -Sandbox $root
 $supervisor = Start-WaitFixture $root
