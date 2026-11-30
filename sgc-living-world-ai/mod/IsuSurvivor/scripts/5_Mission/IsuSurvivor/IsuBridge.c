@@ -8017,10 +8017,9 @@ class IsuBridge
 			if (quantity < required)
 				break;
 		}
-		EConstructionInfoCategories failures;
-		if (!construction.CanBuildPartEx(part.GetPartName(), tool, failures))
+		if (!construction.CanBuildPart(part.GetPartName(), tool, true))
 		{
-			m_CmdDetail = string.Format("Cannot build %1, native failure mask %2. %3", part.GetPartName(), failures, materialStatus);
+			m_CmdDetail = string.Format("Native construction rejected %1. %2", part.GetPartName(), materialStatus);
 			return;
 		}
 
