@@ -64,6 +64,27 @@ test('fails closed and can fetch again after network failure or throttling', asy
   assert.equal(recovered.assignments.length, 1);
 });
 
+test('honors primary and secondary GitHub throttles without classifying every forbidden response as a throttle', async () => {
+  const request = (response) => readApprovedAssignments({ ...config, fetcher: async () => response });
+  const reset = Math.ceil(Date.now() / 1000) + 3600;
+  const primary = await request(new Response(null, {
+    status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset), 'retry-after': '90' },
+  }));
+  assert.equal(primary.status, 'throttled');
+  assert.ok(primary.retryAfterSeconds >= 3599 && primary.retryAfterSeconds <= 3601);
+
+  const secondary = await request(new Response(null, {
+    status: 403, headers: { 'retry-after': '185', 'x-ratelimit-remaining': '17' },
+  }));
+  assert.deepEqual(secondary, { status: 'throttled', assignments: [], retryAfterSeconds: 185 });
+  const bodyOnly = await request(new Response(JSON.stringify({ message: 'You have exceeded a secondary rate limit.' }), {
+    status: 403,
+  }));
+  assert.deepEqual(bodyOnly, { status: 'throttled', assignments: [], retryAfterSeconds: 60 });
+  const forbidden = await request(new Response(JSON.stringify({ message: 'Resource not accessible' }), { status: 403 }));
+  assert.deepEqual(forbidden, { status: 'http_403', assignments: [] });
+});
+
 test('revalidates an exact retained issue and rejects revoked or replaced assignments', async () => {
   const result = await readApprovedAssignments({
     ...config, retainedIssue: 3,

@@ -87,6 +87,7 @@ $assignment = $null
 $queueGated = [bool]$QueueApprovalPath
 $queueReason = $null
 $queueRetryAt = $null
+$queueFailures = 0
 $baseline = git -C $root rev-parse --verify HEAD
 if ($LASTEXITCODE) { throw 'The sandbox requires a committed baseline.' }
 $tracked = @(git -C $root ls-tree -r --name-only $baseline)
@@ -102,7 +103,7 @@ function Save-Status([string]$Status,[string]$Agent,[int]$OwnedPid = 0) {
         started=$began.ToString('o'); checkpoint=[DateTimeOffset]::UtcNow.ToString('o')
         changes=$changed.Count; fixtureChanged=($changed -contains ' M fixture.txt')
         baseline=$baseline; approvedIssue=$assignment
-        queueGated=$queueGated; queueReason=$queueReason; queueRetryAt=$queueRetryAt
+        queueGated=$queueGated; queueReason=$queueReason; queueRetryAt=$queueRetryAt; queueFailures=$queueFailures
         verification=($Status -eq 'verified'); attempts=@($results.ToArray())
     })
 }
@@ -186,6 +187,7 @@ try {
         $queueGated = $queueGated -or $last.queueGated -or [bool]$assignment
         $queueReason = $last.queueReason
         $queueRetryAt = $last.queueRetryAt
+        $queueFailures = [int]$last.queueFailures
         foreach ($previous in @($last.attempts)) {
             if ($previous) { $results.Add($previous) }
         }
@@ -261,19 +263,20 @@ try {
             if (!$queue -or $queue.status -ne 'ok') {
                 $queueReason = if ($queue) { $queue.status } else { 'queue_check_failed' }
                 if ($queueReason -in 'throttled','offline') {
-                    $delay = 60
-                    if ($queueReason -eq 'throttled') {
-                        $delay = 600
-                        $requestedDelay = 0
-                        if ([int]::TryParse([string]$queue.retryAfterSeconds, [ref]$requestedDelay)) {
-                            $delay = [Math]::Max(60, $requestedDelay)
-                        }
+                    $fallbackDelay = 60 * [Math]::Pow(2, [Math]::Min(6, $queueFailures))
+                    $queueFailures = [Math]::Min(7, $queueFailures + 1)
+                    $retryAt = [DateTimeOffset]::UtcNow
+                    $requestedDelay = 0L
+                    if ([long]::TryParse([string]$queue.retryAfterSeconds, [ref]$requestedDelay)) {
+                        $maxDelay = [DateTimeOffset]::MaxValue.ToUnixTimeSeconds() - $retryAt.ToUnixTimeSeconds() - 1
+                        $fallbackDelay = [Math]::Max($fallbackDelay, [Math]::Min($requestedDelay, $maxDelay))
                     }
-                    $queueRetryAt = [DateTimeOffset]::UtcNow.AddSeconds($delay).ToString('o')
+                    $queueRetryAt = $retryAt.AddSeconds($fallbackDelay).ToString('o')
                 }
                 Save-Status 'queue_waiting' ''
                 return
             }
+            $queueFailures = 0
             $next = $queue.assignments | Where-Object {
                 $_.taskId -ceq $task -and (!$assignment -or $_.number -eq $assignment)
             } | Select-Object -First 1

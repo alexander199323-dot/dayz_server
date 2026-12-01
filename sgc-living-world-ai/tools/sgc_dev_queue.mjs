@@ -36,13 +36,29 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
     return { status: 'offline', assignments: [] };
   }
   if (!response.ok) {
-    const throttled = response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0';
+    const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
     const retryValue = response.headers.get('retry-after');
-    const retrySeconds = retryValue && /^\d+$/.test(retryValue) ? Number(retryValue) : 600;
+    const retrySeconds = retryValue && /^\d+$/.test(retryValue) ? Number(retryValue) : NaN;
+    let secondary = false;
+    if (response.status === 403 && !exhausted && !Number.isSafeInteger(retrySeconds)) {
+      try {
+        const error = await response.json();
+        secondary = typeof error?.message === 'string' && /secondary rate limit/i.test(error.message);
+      } catch {
+        // A permission or malformed response provides no secondary-limit evidence.
+      }
+    }
+    const throttled = response.status === 429 || (response.status === 403 &&
+      (exhausted || Number.isSafeInteger(retrySeconds) || secondary));
+    if (!throttled) return { status: 'http_' + response.status, assignments: [] };
+
+    const resetValue = response.headers.get('x-ratelimit-reset');
+    const resetAt = exhausted && resetValue && /^\d+$/.test(resetValue) ? Number(resetValue) : NaN;
+    const resetDelay = Number.isSafeInteger(resetAt) ? Math.ceil(resetAt - Date.now() / 1000) : 0;
     return {
-      status: throttled ? 'throttled' : ('http_' + response.status),
+      status: 'throttled',
       assignments: [],
-      ...(throttled ? { retryAfterSeconds: Math.max(60, retrySeconds) } : {}),
+      retryAfterSeconds: Math.max(60, Number.isSafeInteger(retrySeconds) ? retrySeconds : 0, resetDelay),
     };
   }
   let issues;

@@ -116,7 +116,9 @@ Write-Output 'PASS approval with complete and incomplete work, including no-retr
         } else {
             Assert-That ($args[2] -eq '3') 'The handoff lost the original issue number.'
             if ($probe.Mode -eq 'throttled') {
-                '{"status":"throttled","assignments":[],"retryAfterSeconds":360}'
+                '{"status":"throttled","assignments":[],"retryAfterSeconds":3600}'
+            } elseif ($probe.Mode -eq 'offline') {
+                '{"status":"offline","assignments":[]}'
             } else {
                 @{status='ok';assignments=@(@{number=$probe.Issue;taskId='ORCH-MVP'})} | ConvertTo-Json -Compress
             }
@@ -133,6 +135,14 @@ Write-Output 'PASS approval with complete and incomplete work, including no-retr
     Assert-That ($probe.Calls -eq 2) 'A repeated start ignored the queue backoff.'
     & $controller @run
     Assert-That ((Get-State $root).queueReason -eq 'approval_path_required') 'Omitting the approval file bypassed the queue.'
+    Assert-That (([DateTimeOffset]::Parse($held.queueRetryAt) - [DateTimeOffset]::UtcNow).TotalSeconds -ge 3570) 'The provider reset window was shortened.'
+    $held.queueRetryAt = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o')
+    $held | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root '.git\sgc-dev-status.json') -Encoding UTF8
+    $probe.Mode = 'offline'
+    & $controller @run -QueueApprovalPath $approval
+    $held = Get-State $root
+    Assert-That ($held.queueFailures -eq 2 -and $held.queueReason -eq 'offline' -and
+        ([DateTimeOffset]::Parse($held.queueRetryAt) - [DateTimeOffset]::UtcNow).TotalSeconds -ge 115) 'Queue failure did not increase the retained backoff.'
     $held.queueRetryAt = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o')
     $held | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root '.git\sgc-dev-status.json') -Encoding UTF8
     $probe.Mode = 'available'
@@ -147,7 +157,7 @@ Write-Output 'PASS approval with complete and incomplete work, including no-retr
     Assert-That ($verified.status -eq 'verified' -and $verified.agent -eq 'copilot' -and
         $verified.approvedIssue -eq 3 -and $verified.attempts.Count -eq 2) 'The queued handoff did not resume the retained issue.'
     & $controller @run -QueueApprovalPath $approval | Out-Null
-    Assert-That ($probe.Calls -eq 4 -and (Get-State $root).attempts.Count -eq 2) 'Verified work polled or dispatched again.'
+    Assert-That ($probe.Calls -eq 5 -and $verified.queueFailures -eq 0 -and (Get-State $root).attempts.Count -eq 2) 'Verified work polled or dispatched again.'
     Write-Output 'PASS queue authorization, throttling and same-issue handoff'
 }
 
