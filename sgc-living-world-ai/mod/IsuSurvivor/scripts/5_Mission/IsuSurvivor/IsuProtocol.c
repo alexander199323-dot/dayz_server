@@ -210,6 +210,8 @@ class IsuCommand
 	float x;
 	float y;            // y <= 0 bedeutet: SurfaceY automatisch ermitteln
 	float z;
+	float bs_edge_x;    // Projected world edge for planned BS wall commands.
+	float bs_edge_z;
 	string loadout;     // nur fuer "spawn", leer = HumanLoadout.json
 	string text;        // generischer Parameter: Classname-Filter (pickup, spawn_item,
 	                    // spawn_infected), Spielername (teleport_player),

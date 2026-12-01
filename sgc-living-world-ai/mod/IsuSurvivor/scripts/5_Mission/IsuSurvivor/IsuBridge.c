@@ -879,6 +879,7 @@ class IsuBridge
 				SgcPlaceBsPiece(cmd, false);
 				break;
 			case "sgc_place_bs_wall":
+			case "sgc_place_bs_planned_wall":
 				SgcPlaceBsWall(cmd, "wall");
 				break;
 			case "sgc_place_bs_window":
@@ -891,6 +892,7 @@ class IsuBridge
 				SgcPlaceBsWall(cmd, "door");
 				break;
 			case "sgc_finish_bs_wall":
+			case "sgc_finish_bs_planned_wall":
 				SgcFinishBsWall(cmd, "wall");
 				break;
 			case "sgc_finish_bs_window":
@@ -6949,10 +6951,19 @@ class IsuBridge
 		SgcBsPlacementIdentity.s_Owner = "";
 	}
 
+	private bool SgcBsExpectedEdge(IsuCommand cmd, vector position)
+	{
+		return Dist2D(position, Vector(cmd.bs_edge_x, 0, cmd.bs_edge_z)) <= 0.35;
+	}
+
 	private void SgcPlaceBsWallOwned(IsuCommand cmd, string kind)
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
+		bool plannedWall = cmd.action == "sgc_place_bs_planned_wall";
+		float supportTolerance = 0.35;
+		if (plannedWall)
+			supportTolerance = 0.25;
 		string owner = m_Npc.SgcTerritoryOwnerID();
 		string receiverName = "North";
 		string maleName = "Bottom";
@@ -7009,7 +7020,7 @@ class IsuBridge
 			if (candidate && candidate.GetType() == hostClass && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
 			{
 				vector candidatePosition = candidate.GetPosition();
-				if (kind == "door" && Math.AbsFloat(candidatePosition[1] - site[1]) > 0.35)
+				if ((plannedWall || kind == "door") && Math.AbsFloat(candidatePosition[1] - site[1]) > supportTolerance)
 					continue;
 				host = candidate;
 				break;
@@ -7042,6 +7053,11 @@ class IsuBridge
 			return;
 		}
 		BSBB_Compound.AdjustSnap(pieceInfo, preview);
+		if (plannedWall && !SgcBsExpectedEdge(cmd, preview.m_Pos))
+		{
+			m_CmdDetail = "Native snap is outside the planned exterior edge";
+			return;
+		}
 		bool freeSite = SgcBsOutsideAllowed(territory, preview.m_Pos) && territory.CanBuild(m_Npc, preview.m_Pos);
 		if (!territory.IsMember(m_Npc, preview.m_Pos) && !freeSite)
 		{
@@ -7163,6 +7179,7 @@ class IsuBridge
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
+		bool plannedWall = cmd.action == "sgc_finish_bs_planned_wall";
 		string owner = m_Npc.SgcTerritoryOwnerID();
 		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0)
 		{
@@ -7182,6 +7199,9 @@ class IsuBridge
 			BSBB_Base candidate = BSBB_Base.Cast(object);
 			if (candidate && candidate.GetType() == "BSBB_FOUND4_T1" && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
 			{
+				vector supportPosition = candidate.GetPosition();
+				if (plannedWall && Math.AbsFloat(supportPosition[1] - site[1]) > 0.25)
+					continue;
 				host = candidate;
 				break;
 			}
@@ -7231,6 +7251,11 @@ class IsuBridge
 			vector candidatePosition = candidatePiece.GetPosition();
 			if (Dist2D(candidatePosition, preview.m_Pos) > 0.35 || Math.AbsFloat(candidatePosition[1] - preview.m_Pos[1]) > 0.25)
 				continue;
+			if (plannedWall && (!SgcBsExpectedEdge(cmd, preview.m_Pos) || !SgcBsExpectedEdge(cmd, candidatePosition)))
+			{
+				m_CmdDetail = "Native snap is outside the planned exterior edge";
+				return;
+			}
 			if (candidatePiece.GetType() == finishedClass)
 				finished = candidatePiece;
 			else
