@@ -224,7 +224,13 @@
     elements.follow.setAttribute('aria-pressed', following);
     elements.follow.textContent = following ? 'Visa hela kartan' : 'Följ på kartan';
     elements.status.textContent = selected ? [
-      selected.live ? 'Aktiv' : selected.fresh ? 'Ej aktiv' : 'Inaktuell position',
+      ({
+        physical: 'Aktiv',
+        engine_reported_dead: 'Död enligt servern',
+        unspawned: 'Ej inladdad',
+        unconfirmed: 'Obekräftat tillstånd',
+        stale: 'Inaktuell position',
+      })[selected.lifecycle] ?? (selected.live ? 'Aktiv' : 'Ej aktiv'),
       selected.team, selected.position && Math.round(selected.position.x) + ' / ' + Math.round(selected.position.z),
       selected.fighting ? 'I strid' : null, selected.bleeding ? 'Blöder' : null,
       selected.simulation?.distancePolicy ? (selected.simulation.tier === 'reduced' ? 'Reducerad observation' : 'Full observation') : null,

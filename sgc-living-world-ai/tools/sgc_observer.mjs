@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { agentProfile } from './sgc_agent_profiles.mjs';
 import { observerJsonCache } from './sgc_observer_cache.mjs';
 import { activeHandoffApproach, nextSettlementMaterials, settlementOverview } from './sgc_settlements.mjs';
+import { observedSurvivorLifecycle } from './sgc_snapshots.mjs';
 
 const directory = new URL('../../profiles/IsuSurvivor/', import.meta.url);
 const readAuxiliary = process.env.SGC_OBSERVER_AUX_CACHE === '1'
@@ -42,8 +43,10 @@ async function sample() {
       const [decision, memory, grudges] = await Promise.all([
         optional('sgc_decision_'), optional('sgc_world_memory_'), optional('sgc_grudges_'),
       ]);
-      const fresh = now - metadata.mtimeMs < 15000;
-      const live = fresh && Boolean(npc.alive && npc.spawned);
+      const ageMs = Date.now() - metadata.mtimeMs;
+      const fresh = ageMs >= 0 && ageMs < 15000;
+      const lifecycle = observedSurvivorLifecycle(npc, fresh);
+      const live = lifecycle === 'physical';
       const position = [npc.pos_x, npc.pos_z].every(Number.isFinite) ? { x: npc.pos_x, z: npc.pos_z } : null;
       const history = histories.get(slot) ?? [];
       const track = tracks.get(slot) ?? [];
@@ -63,7 +66,7 @@ async function sample() {
       histories.set(slot, history);
       tracks.set(slot, track);
       return {
-        slot, name: npc.name, team: npc.sgc_team, faction: npc.sgc_faction, live, fresh, position, seq,
+        slot, name: npc.name, team: npc.sgc_team, faction: npc.sgc_faction, live, fresh, lifecycle, position, seq,
         simulation: live ? {
           tier: npc.sgc_lod_tier === 2 ? 'reduced' : 'full',
           distancePolicy: npc.sgc_lod_tier === 1 || npc.sgc_lod_tier === 2,
@@ -140,13 +143,16 @@ const server = createServer((request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     const live = agents.filter(agent => agent.live);
     const reduced = live.filter(agent => agent.simulation?.tier === 'reduced').length;
+    const observedLifecycle = Object.fromEntries(
+      Object.entries(Object.groupBy(agents, agent => agent.lifecycle)).map(([state, members]) => [state, members.length]));
     const population = {
       active: live.length,
       simulation: {
         physical: live.length, full: live.length - reduced, reduced, virtual: 0,
         virtualCandidates: live.filter(agent => agent.simulation?.virtualCandidate).length,
       },
-      deceased: agents.filter(agent => agent.fresh && agent.command && !agent.live && agent.health === 0).length,
+      deceased: observedLifecycle.engine_reported_dead ?? 0,
+      observedLifecycle,
       factions: [...new Set(live.map(agent => agent.faction).filter(Boolean))],
       settlements: projects.filter(project => project.confirmedConstruction.some(step => step.kind === 'headquarters')).length,
       clans: projects.filter(project => project.members.some(member => member.live)).length,

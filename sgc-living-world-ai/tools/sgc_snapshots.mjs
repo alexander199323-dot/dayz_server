@@ -32,6 +32,14 @@ export function rosterRecoveryHold(entry, slotState) {
   return 'restore_pending';
 }
 
+export function observedSurvivorLifecycle(npc, fresh) {
+  if (!fresh) return 'stale';
+  if (npc.spawned && npc.alive) return 'physical';
+  if (npc.spawned && !npc.alive && npc.health === 0) return 'engine_reported_dead';
+  if (!npc.spawned && !npc.alive) return 'unspawned';
+  return 'unconfirmed';
+}
+
 export async function readSurvivorSnapshot(path, wait = delay) {
   let sawUnreadable = false;
   for (let attempt = 0; attempt < 2; attempt++) {

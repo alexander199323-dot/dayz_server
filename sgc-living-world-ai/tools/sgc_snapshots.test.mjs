@@ -3,7 +3,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 
 test('roster recovery distinguishes previous server snapshots from a stalled or unreadable current slot', () => {
   const epoch = 180000;
@@ -72,4 +72,14 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
   assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   assert.equal(await readSurvivorSnapshot(path, () => unlink(path)), undefined);
   assert.equal(await readSurvivorSnapshot(path, async () => {}), null);
+});
+
+test('distinguishes fresh engine-reported corpses from unavailable and stale survivors', () => {
+  const corpse = { spawned: 1, alive: 0, health: 0 };
+  assert.equal(observedSurvivorLifecycle(corpse, true), 'engine_reported_dead');
+  assert.equal(observedSurvivorLifecycle(corpse, false), 'stale');
+  assert.equal(observedSurvivorLifecycle({ spawned: 0, alive: 0, health: 0 }, true), 'unspawned');
+  assert.equal(observedSurvivorLifecycle({ spawned: 1, alive: 0, health: 34 }, true), 'unconfirmed');
+  assert.equal(observedSurvivorLifecycle({ spawned: 0, alive: 1, health: 100 }, true), 'unconfirmed');
+  assert.equal(observedSurvivorLifecycle({ spawned: 1, alive: 1, health: 100 }, true), 'physical');
 });
