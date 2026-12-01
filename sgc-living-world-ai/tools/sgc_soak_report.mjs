@@ -140,8 +140,9 @@ function countWorstGapEvent(window, at, kind) {
 }
 
 function pairClientWindows(client, timeline, windows) {
+  const uncertaintyMs = client.timing?.uncertaintyMs ?? 0;
   const pairs = windows
-    .filter(window => window.from >= timeline.from && window.until <= timeline.until)
+    .filter(window => window.from >= timeline.from + uncertaintyMs && window.until <= timeline.until - uncertaintyMs)
     .map(({ from, until, over50, over100, maxGapMs }) => ({ from, until,
       server: { over50, over100, maxGapMs }, client: { over50: 0, over100: 0 } }));
 

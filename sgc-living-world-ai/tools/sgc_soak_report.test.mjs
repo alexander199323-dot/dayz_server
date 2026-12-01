@@ -250,8 +250,11 @@ test('pairs complete server windows with real-format client times and excludes p
   const rpt = 'DayZServer_x64_2026-11-27_14-00-00.RPT';
   const capture = 'soak.jsonl';
   const client = 'frames.csv';
+  const qpcClient = 'frames-qpc.csv';
   t.after(async () => {
-    for (const path of [scriptLog, rpt, capture, client]) await unlink(join(dir, path));
+    for (const path of [scriptLog, rpt, capture, client, qpcClient, qpcClient + '.clock.json']) {
+      await unlink(join(dir, path)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
     await rmdir(dir);
   });
   const windows = [
@@ -287,4 +290,25 @@ test('pairs complete server windows with real-format client times and excludes p
   assert.deepEqual(clientComparison.windowsAtLeast100Ms, { both: 1, serverOnly: 0, clientOnly: 0, neither: 2 });
   assert.equal(clientComparison.cpuBusyMs.p95, 6);
   assert.equal(clientComparison.gpuBusyMs.p95, 11);
+
+  const epochMs = local - 60 * 60 * 1000;
+  const clock = { schemaVersion: 1, clientPid: 41, frequency: 1000,
+    start: { counter: 100000, epochMs, spanMs: 1 },
+    end: { counter: 170000, epochMs: epochMs + 70000, spanMs: 1 } };
+  await writeFile(join(dir, qpcClient + '.clock.json'), JSON.stringify(clock));
+  await writeFile(join(dir, qpcClient), [
+    rows[0].replace('CPUStartDateTime', 'CPUStartQPC'),
+    'DayZ_x64.exe,41,0x1,115000,16,6,11',
+    ...rows.slice(1).map(row => {
+      const fields = row.split(',');
+      const ms = Date.parse(fields[3].replace(' ', 'T') + 'Z') - local;
+      if (ms <= 15000) return null;
+      fields[3] = 100000 + ms;
+      return fields.join(',');
+    }).filter(Boolean),
+  ].join('\n'));
+  const qpc = await reportSoak(join(dir, capture), dir, { clientCsv: join(dir, qpcClient), clientPid: 41, clientOffset: '-09:00' });
+  assert.equal(qpc.clientComparison.completePairedWindows, 2);
+  assert.equal(qpc.clientComparison.windows[0].until, '2026-11-27T13:00:45.000Z');
+  assert.deepEqual(qpc.clientComparison.windowsAtLeast50Ms, { both: 1, serverOnly: 1, clientOnly: 0, neither: 0 });
 });
