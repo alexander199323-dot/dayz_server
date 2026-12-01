@@ -292,6 +292,7 @@ test('the target-30 planner restores eligible saves and accounts for every held 
   }
   assert.deepEqual(restored, canRestore, log);
   assert.equal(recovery?.slots, 27, log);
+  assert.equal(recovery.probationCohorts, 4, 'The final two held-only cohorts must not delay the active roster.');
   assert.deepEqual(recovery.counts, {
     admitted: 20,
     restore_refused: 1,

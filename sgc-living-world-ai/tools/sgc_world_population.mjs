@@ -1107,7 +1107,8 @@ async function status(active) {
   return alive;
 }
 
-async function bringOnline(serverEpoch) {
+async function bringOnline(serverEpoch, previouslyAdmitted) {
+  const retained = new Set(previouslyAdmitted.map(agent => agent.slot));
   const outcomes = new Map(roster.map(agent => [agent.slot, 'deferred']));
   for (const agent of roster) {
     const saved = await readSlot(agent.slot);
@@ -1146,8 +1147,10 @@ async function bringOnline(serverEpoch) {
     }
   }
   const active = [];
+  let probationCohorts = 0;
   for (let i = 0; i < roster.length; i += 5) {
     const cohort = roster.slice(i, i + 5);
+    let admissionWork = false;
     const results = await Promise.allSettled(cohort.map(async agent => {
       const memory = await readFile(resolve(bridge, 'sgc_world_memory_' + agent.slot + '.json'), 'utf8').then(JSON.parse).catch(() => null);
       agent.lastFind = memory?.recent?.findLast(entry => entry.status !== 'failed');
@@ -1196,6 +1199,7 @@ async function bringOnline(serverEpoch) {
       }
       if (slotState === 'current' && live.snapshot.npc.spawned && freshAlive(live)) {
         if (live.snapshot.npc.sgc_team === agent.team && live.snapshot.npc.sgc_faction === agent.faction) return agent;
+        admissionWork = true;
         const id = await issue(agent.slot, rosterCommand(agent, 'sgc_assign_world_squad'));
         await waitForSpawn(agent, id, serverEpoch);
         return agent;
@@ -1211,6 +1215,7 @@ async function bringOnline(serverEpoch) {
         outcomes.set(agent.slot, existing ? 'archive_unusable' : 'archive_missing_for_saved_slot');
         return null;
       }
+      admissionWork = true;
       if (action === 'spawn') {
         await spawnFromExpansion(agent);
       } else {
@@ -1232,6 +1237,9 @@ async function bringOnline(serverEpoch) {
       return [result.value];
     });
     active.push(...admitted);
+    // Let native changes settle without holding established actors idle during read-only retries.
+    if (!admissionWork && admitted.every(agent => retained.has(agent.slot))) continue;
+    probationCohorts += 1;
     await delay(4000);
     const anchorCount = (await Promise.all(anchors.map(readSlot))).filter(freshAlive).length;
     if (await status(active) < anchorCount + active.length - 2) {
@@ -1244,7 +1252,7 @@ async function bringOnline(serverEpoch) {
   }
   const grouped = Object.groupBy(outcomes.values(), outcome => outcome);
   const counts = Object.fromEntries(Object.entries(grouped).map(([outcome, slots]) => [outcome, slots.length]));
-  return { active, recovery: { serverEpoch, sampledAt: Date.now(), slots: roster.length, counts } };
+  return { active, recovery: { serverEpoch, sampledAt: Date.now(), slots: roster.length, probationCohorts, counts } };
 }
 
 if (!apply) {
@@ -1272,7 +1280,7 @@ if (!apply) {
         try { await respawnIfDead(survivor); } catch (error) { console.error(survivor.slot + ': ' + error.message); }
       }
       try {
-        ({ active, recovery: rosterRecovery } = await bringOnline(serverEpoch));
+        ({ active, recovery: rosterRecovery } = await bringOnline(serverEpoch, restarted ? [] : active));
       } catch (error) {
         rosterRecovery = { serverEpoch, sampledAt: Date.now(), slots: roster.length, counts: { reconciliation_incomplete: roster.length } };
         console.error(error.message);
