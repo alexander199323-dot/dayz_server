@@ -86,6 +86,25 @@ Assert-That ($state.status -eq 'standby' -and $state.attempts.Count -eq 2 -and
 Assert-That ((Get-State $root).attempts.Count -eq 2) 'The Copilot quota response allowed an immediate retry.'
 Write-Output 'PASS structured Copilot quota and cooldown'
 
+foreach ($scenario in 'approval-incomplete','approval-complete') {
+    $root = New-Sandbox $scenario
+    & $controller -Action Start -Sandbox $root -Provider copilot -Fixture -FixtureScenario $scenario -RunSeconds 15
+    $state = Get-State $root
+    $expected = if ($scenario -eq 'approval-complete') { 'verified' } else { 'review_required' }
+    Assert-That ($state.status -eq $expected -and $state.attempts.Count -eq 1 -and
+        $state.attempts[0].outcome -eq 'approval') "Incorrect approval checkpoint for $scenario."
+    if ($expected -eq 'verified') {
+        $state.status = 'review_required'
+        $state.agent = ''
+        $state.verification = $false
+        $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root '.git\sgc-dev-status.json') -Encoding UTF8
+        & $controller -Action Start -Sandbox $root -Provider copilot -Fixture -FixtureScenario approval-incomplete -RunSeconds 15
+        $state = Get-State $root
+        Assert-That ($state.status -eq 'verified' -and $state.attempts.Count -eq 1) 'The previous completed edit was not reconciled without a retry.'
+    }
+}
+Write-Output 'PASS approval with complete and incomplete work, including no-retry reconciliation'
+
 & {
     $root = New-Sandbox 'queue-resume'
     $probe = [pscustomobject]@{ Calls = 0; Mode = 'throttled'; Issue = 3 }

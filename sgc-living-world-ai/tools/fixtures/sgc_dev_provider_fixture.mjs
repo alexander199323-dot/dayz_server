@@ -14,6 +14,9 @@ if (scenario === 'unavailable') {
     console.log(JSON.stringify({ type: 'session.error', data: { message: 'You have exceeded your monthly quota' } }));
   }
   process.exitCode = 1;
+} else if (scenario === 'approval-complete' || scenario === 'approval-incomplete') {
+  if (scenario === 'approval-complete') await writeFile('fixture.txt', 'sgc-orchestrator-ok\n');
+  console.log('Optional shell tool denied');
 } else if (scenario === 'wait') {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
   await writeFile('.git/sgc-dev-fixture-child', String(child.pid));

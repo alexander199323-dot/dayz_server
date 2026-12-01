@@ -9,7 +9,7 @@ param(
     [string]$QueueApprovalPath,
     [ValidateRange(3,600)][int]$AgentTimeoutSeconds = 90,
     [ValidateRange(5,1800)][int]$RunSeconds = 210,
-    [ValidateSet('handoff','crash','unavailable','copilot-quota','wait')][string]$FixtureScenario = 'handoff',
+    [ValidateSet('handoff','crash','unavailable','copilot-quota','approval-complete','approval-incomplete','wait')][string]$FixtureScenario = 'handoff',
     [switch]$Fixture
 )
 
@@ -189,6 +189,13 @@ try {
         foreach ($previous in @($last.attempts)) {
             if ($previous) { $results.Add($previous) }
         }
+        $terminal = $results | Select-Object -Last 1
+        if ($last.status -eq 'review_required' -and $last.ownedPid -eq 0 -and $last.fixtureChanged -eq $true -and
+            $terminal.agent -eq 'copilot' -and $terminal.outcome -eq 'approval' -and $terminal.exitCode -eq 0 -and
+            (Test-SmokeResult)) {
+            Save-Status 'verified' $terminal.agent
+            return
+        }
     }
     Add-Type -Path (Join-Path $PSScriptRoot 'sgc_dev_job.cs')
     $deadline = $began.AddSeconds($RunSeconds)
@@ -316,7 +323,10 @@ try {
         }
         $code = $job.ExitCode
         $outcome = if ($interruption) { $interruption } else { Classify-Exit $code ($job.Output()) $agent }
-        if ($outcome -eq 'finished' -and !(Test-SmokeResult)) { $outcome = 'incomplete' }
+        # A denied optional tool can coexist with the independently verified fixture edit.
+        $verified = !$interruption -and $code -eq 0 -and
+            ($outcome -eq 'finished' -or ($agent -eq 'copilot' -and $outcome -eq 'approval')) -and (Test-SmokeResult)
+        if ($outcome -eq 'finished' -and !$verified) { $outcome = 'incomplete' }
         $job.Dispose()
         $job = $null
         $event = [ordered]@{agent=$agent;outcome=$outcome;exitCode=$code;at=[DateTimeOffset]::UtcNow.ToString('o')}
@@ -325,7 +335,7 @@ try {
             $event.retryAfter = [DateTimeOffset]::UtcNow.AddMinutes($minutes).ToString('o')
         }
         $results.Add($event)
-        if ($outcome -eq 'finished') { Save-Status 'verified' $agent; return }
+        if ($verified) { Save-Status 'verified' $agent; return }
         if ($outcome -eq 'stopped') { Save-Status 'stopped' $agent; return }
         if ($outcome -eq 'paused') {
             $attempts.Remove($agent)
