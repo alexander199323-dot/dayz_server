@@ -127,6 +127,22 @@ export function rankWithExperience(candidates, memory, domain, keyFor, now = Dat
   });
 }
 
+export function developedProfile(profile, memory) {
+  if (!profile?.ratings || !profile?.traits || !validMemory(memory)) return profile;
+  const bounded = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
+  const utility = domain => (memory.facts[domain] ?? []).reduce((sum, fact) =>
+    sum + fact.utility * fact.confidence, 0);
+  const ratings = { ...profile.ratings };
+  const traits = { ...profile.traits };
+  ratings.build = bounded(ratings.build + Math.round(utility('construction') * 2), 1, 5);
+  ratings.explore = bounded(ratings.explore + Math.round(utility('navigation') * 2), 1, 5);
+  ratings.social = bounded(ratings.social + Math.round(utility('cooperation') * 2), 1, 5);
+  traits.curiosity = bounded(traits.curiosity + Math.round(utility('navigation') * 15), 0, 100);
+  traits.sociability = bounded(traits.sociability + Math.round(utility('cooperation') * 15), 0, 100);
+  traits.caution = bounded(traits.caution + Math.round(-utility('survival') * 10), 0, 100);
+  return { ...profile, ratings, traits };
+}
+
 export function discoverSkill(memory, sequence, episode, now = Date.now()) {
   const current = normalizeExperientialMemory(memory);
   if (!Array.isArray(sequence) || sequence.length < 2 || sequence.length > 6

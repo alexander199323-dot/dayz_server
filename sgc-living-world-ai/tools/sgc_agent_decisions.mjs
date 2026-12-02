@@ -1,4 +1,4 @@
-import { learnedGoalUtility } from './sgc_experiential_memory.mjs';
+import { developedProfile, learnedGoalUtility } from './sgc_experiential_memory.mjs';
 
 export function terminalReceipt(pending, command) {
   if (!pending?.id || pending.id !== command?.id || !['done', 'failed'].includes(command.status)) return null;
@@ -145,7 +145,8 @@ export function survivalGoal(survival, actions) {
 }
 
 export function rankGoals(goals, profile, experientialMemory) {
-  const { ratings, traits } = profile;
+  const developed = developedProfile(profile, experientialMemory);
+  const { ratings, traits } = developed;
   const scores = {
     patrol: ratings.explore * 6 + traits.curiosity / 10,
     search_building: ratings.explore * 5 + ratings.iq * 2 + traits.curiosity / 10,

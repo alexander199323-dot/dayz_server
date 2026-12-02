@@ -7,6 +7,7 @@ import {
   learnedUtility,
   rankWithExperience,
   discoverSkill,
+  developedProfile,
 } from './sgc_experiential_memory.mjs';
 
 test('experiential episodes are receipt-deduplicated and consolidated into bounded facts', () => {
@@ -89,4 +90,27 @@ test('repeated verified outcomes produce a measurable learning improvement again
   assert.ok(improvedUtility > 0);
   assert.equal(expectedSuccessRate, 0.5);
   assert.equal(failureCount, 6);
+});
+
+test('personality development is bounded and reconstructable from verified episodes', () => {
+  let memory = emptyExperientialMemory();
+  for (let i = 0; i < 8; i++) {
+    memory = recordExperience(memory, {
+      receiptId: 'personality-' + i,
+      domain: 'construction',
+      key: 'finish_clan_floor',
+      action: 'sgc_finish_bs_floor',
+      outcome: 'done',
+    }, 1000 + i);
+  }
+  const baseline = {
+    ratings: { build: 3, explore: 3, social: 3 },
+    traits: { curiosity: 50, sociability: 50, caution: 50 },
+  };
+  const original = JSON.stringify(baseline);
+  const developed = developedProfile(baseline, memory);
+  assert.equal(JSON.stringify(baseline), original);
+  assert.ok(developed.ratings.build >= baseline.ratings.build);
+  assert.ok(developed.ratings.build <= 5);
+  assert.equal(normalizeExperientialMemory(developedProfile(baseline, memory) && memory).episodes.length, 8);
 });
