@@ -1,10 +1,11 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { loadTraderDirectory, sellersFor } from './sgc_trader_directory.mjs';
 import { agentProfile } from './sgc_agent_profiles.mjs';
+import { discoverSkill, normalizeExperientialMemory, recordExperience } from './sgc_experiential_memory.mjs';
 import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, rankGoals, shouldConsultModel, summarizePlannerWindow,
   spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt }
   from './sgc_agent_decisions.mjs';
-import { materialExpedition, nextExpeditionStep, recordExpeditionStep, rememberWaypointFailure, routeLeg, waypointAvailable }
+import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
@@ -46,6 +47,7 @@ const nominalLoot = new Map([...lootTypes.matchAll(/<type\s+name="([^"]+)"[^>]*>
 const anchors = ['viktor', 'birgit', 'hanna'];
 const target = Number(process.argv.find(arg => arg.startsWith('--target='))?.split('=')[1] ?? 30);
 const apply = process.argv.includes('--apply');
+const learnExpeditionRoutes = process.argv.includes('--learn-expedition-routes');
 const traders = await loadTraderDirectory().catch(error => { console.error(error.message); return []; });
 async function weaponClasses(categories) {
   const entries = await Promise.all(categories.map(category => readFile(resolve(server, 'profiles/ExpansionMod/Market', category + '.json'), 'utf8')
@@ -758,7 +760,7 @@ async function act(agent) {
       && !(agent.goalPlan?.status === 'abandoned' && Date.now() < agent.goalPlan.retryAfter)) {
       agent.constructionSearch = materialExpedition(agent.constructionSearch, searchNeed);
       const step = nextExpeditionStep(agent.constructionSearch, origin, explorationSites, lootBuildings,
-        Date.now(), agent.waypointAvoidance);
+        Date.now(), agent.waypointAvoidance, learnExpeditionRoutes ? agent.expeditionRoutes : undefined);
       if (step) actions.set('seek_base_material', { action: 'move_to', ...step });
     }
     const hour = Number(snapshot.world?.time?.split(':')[0]);
@@ -845,7 +847,8 @@ async function act(agent) {
   let reasoning;
   const now = Date.now();
   if (!interruption && ![...buildGoals, 'collect_recipe_output', 'stock_dressing', 'wear_upgrade', 'gather_clothing'].includes(goal)) {
-    const options = rankGoals(actions.keys(), agent.personality.identity).slice(0, 1 + agent.personality.identity.ratings.strategy);
+    const options = rankGoals(actions.keys(), agent.personality.identity, agent.experientialMemory)
+      .slice(0, 1 + agent.personality.identity.ratings.strategy);
     goal = options[0];
     const lastFind = agent.lastFind?.detail;
     const marketLead = market ? { item: need, trader: market.id, distance: market.distance } : undefined;
@@ -1098,6 +1101,31 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
   const previous = await readFile(file, 'utf8').then(JSON.parse).catch(() => ({}));
   const history = Array.isArray(previous.recent) ? previous.recent : [];
   const event = receipt && { id: receipt.id, status: receipt.status, goal, detail, x: npc.pos_x, z: npc.pos_z, at: Date.now() };
+  const expeditionRoutes = learnExpeditionRoutes && receipt
+    ? recordExpeditionRoute(previous.expeditionRoutes, previous.pendingAction, receipt, npc, event.at)
+    : previous.expeditionRoutes;
+  let experientialMemory = normalizeExperientialMemory(previous.experientialMemory);
+  if (receipt) {
+    const domain = goal.includes('survival') || ['drink_well', 'gather_survival_supply'].includes(goal)
+      ? 'survival'
+      : goal.includes('resource') || ['pickup', 'search_building', 'seek_base_material', 'collect_recipe_output', 'unpack_resource_box'].includes(goal)
+        ? 'resource'
+        : goal.includes('clan') || goal.includes('handoff') || goal.includes('deliver')
+          ? 'cooperation'
+          : goal.includes('wall') || goal.includes('floor') || goal.includes('foundation') || goal.includes('hq')
+            ? 'construction'
+            : 'navigation';
+    const action = receipt.action ?? pendingAction?.site?.action ?? 'move_to';
+    experientialMemory = recordExperience(experientialMemory, {
+      receiptId: receipt.id, domain, key: goal, action, outcome: receipt.status,
+      context: { team: agent.team, slot: agent.slot },
+    }, event.at);
+    if (receipt.status === 'done') {
+      experientialMemory = discoverSkill(experientialMemory, ['move_to', action], {
+        receiptId: receipt.id, outcome: 'done',
+      }, event.at);
+    }
+  }
   if (receipt?.status === 'done') {
     agent.lastFind = event;
     rememberTeamFind(agent, event);
@@ -1106,6 +1134,8 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
     recent: event ? [...history.filter(entry => entry.id !== event.id).slice(-19), event] : history.slice(-20),
     headquarters: agent.headquarters, pendingAction, goalPlan: agent.goalPlan,
     foundationCount: agent.foundationCount, floorCount: agent.floorCount, constructionSearch: agent.constructionSearch,
+    experientialMemory,
+    expeditionRoutes,
     waypointAvoidance: agent.waypointAvoidance?.filter(point => point.until > Date.now()),
     nextResourceBoxAt: agent.nextResourceBoxAt,
     nextGroundRecipeAt: agent.nextGroundRecipeAt,
@@ -1173,6 +1203,8 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
       if (agent.campBuilder) clanWork.set(agent.team, agent);
       agent.floorCount = memory?.floorCount;
       agent.constructionSearch = memory?.constructionSearch;
+      agent.experientialMemory = normalizeExperientialMemory(memory?.experientialMemory);
+      if (learnExpeditionRoutes) agent.expeditionRoutes = memory?.expeditionRoutes;
       agent.waypointAvoidance = Array.isArray(memory?.waypointAvoidance) ? memory.waypointAvoidance : [];
       agent.goalPlan = memory?.goalPlan;
       agent.nextResourceBoxAt = memory?.nextResourceBoxAt;

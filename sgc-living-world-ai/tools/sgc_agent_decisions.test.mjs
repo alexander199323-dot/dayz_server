@@ -1,12 +1,93 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { modelDecisionKey, projectWorkInterval, rankGoals, shouldConsultModel, summarizePlannerWindow,
+import { dressingPickup, modelDecisionKey, projectWorkInterval, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow,
   survivalGoal, survivalResponse, terminalReceipt }
   from './sgc_agent_decisions.mjs';
-import { materialExpedition, nextExpeditionStep, recordExpeditionStep, rememberWaypointFailure, routeLeg, waypointAvailable }
+import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
+  sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
+import { verifyRouteRecovery } from './fixtures/sgc_route_recovery_probe.mjs';
+
+function expeditionMove(id, site, searchKey, status, detail = '') {
+  const action = 'move_to';
+  return {
+    pending: { id, goal: 'seek_base_material', site: { ...site, action }, searchKey },
+    receipt: { id, action, status, detail },
+    npc: { alive: 1, spawned: 1, pos_x: site.x, pos_z: site.z },
+  };
+}
+
+test('verified expedition experience favors a nearby proven route and yields to newer evidence or avoidance', () => {
+  const origin = { x: 0, z: 0 };
+  const sites = [{ x: 18, z: 0, kind: 'InfectedIndustrial' }];
+  const buildings = [{ x: 19, z: 0 }, { x: 22, z: 0 }];
+  const step = (routes, now = 4000, avoidance) =>
+    nextExpeditionStep(materialExpedition(null, ['MetalPlate']), origin, sites, buildings, now, avoidance, routes);
+  const destination = { x: 16, z: 0, action: 'move_to' };
+  const pending = { id: 'walk-one', goal: 'seek_base_material', routeOrigin: origin, site: destination };
+  const receipt = { id: pending.id, status: 'done', action: 'move_to' };
+  const npc = { alive: 1, spawned: 1, pos_x: 16, pos_z: 0 };
+  assert.equal(step().searchKey, '19:0');
+  assert.equal(recordExpeditionRoute(undefined, pending, receipt, { ...npc, pos_x: 20 }, 1000), undefined);
+  assert.equal(recordExpeditionRoute(undefined, pending, { ...receipt, id: 'different' }, npc, 1000), undefined);
+  const once = recordExpeditionRoute(undefined, pending, receipt, npc, 1000);
+  const restored = JSON.parse(JSON.stringify(once));
+  assert.equal(recordExpeditionRoute(restored, pending, receipt, npc, 2000), restored);
+  assert.equal(step(restored).searchKey, '19:0');
+  const learned = recordExpeditionRoute(restored, { ...pending, id: 'walk-two' }, { ...receipt, id: 'walk-two' }, npc, 2000);
+  assert.equal(step(learned).searchKey, '22:0');
+  const otherBuilding = { x: 35, z: 0 };
+  const failure = '45s ohne Fortschritt, dist=14';
+  const avoid = rememberWaypointFailure([], origin, destination, failure, agentProfile('viktor'), 2500);
+  assert.equal(nextExpeditionStep(materialExpedition(null, ['MetalPlate']), origin, sites,
+    [...buildings, otherBuilding], 4000, avoid, learned).searchKey, '35:0');
+  const revised = recordExpeditionRoute(learned, { ...pending, id: 'walk-three' },
+    { ...receipt, id: 'walk-three', status: 'failed', detail: failure }, npc, 3000);
+  assert.equal(step(revised).searchKey, '19:0');
+  assert.equal(step(learned, 86403000).searchKey, '19:0');
+  let retained = [];
+  for (let index = 0; index < 30; index++) {
+    const id = 'receipt-' + index;
+    const x = index * 8;
+    retained = recordExpeditionRoute(retained, { ...pending, id, site: { ...destination, x } },
+      { ...receipt, id }, { ...npc, pos_x: x }, 4000 + index);
+  }
+  assert.equal(retained.length, 24);
+  assert.equal(retained[0].lastReceipt, 'receipt-6');
+});
+
+test('shared expedition warnings require two fresh same-clan witnesses and yield to personal experience', () => {
+  const team = 'sgc-squad-1';
+  const origin = { x: 0, z: 0 };
+  const sites = [{ x: 18, z: 0, kind: 'InfectedIndustrial' }];
+  const buildings = [{ x: 19, z: 0 }, { x: 21.5, z: 0 }];
+  const step = (shared, personal, avoidance) =>
+    nextExpeditionStep(materialExpedition(null, ['MetalPlate']), origin, sites, buildings, 2000, avoidance, personal, shared);
+  const witness = (slot, id, actualTeam = team) => {
+    const move = expeditionMove(id, { x: 13, z: 0 }, '19:0', 'failed', '45s ohne Fortschritt, dist=14');
+    const expeditionRoutes = recordExpeditionRoute([], { ...move.pending, routeOrigin: origin }, move.receipt,
+      { ...move.npc, sgc_team: actualTeam }, 1000);
+    return { slot, team, expeditionRoutes };
+  };
+  const first = witness('sgcworld01', 'first');
+  const second = witness('sgcworld02', 'second');
+  assert.equal(step().searchKey, '19:0');
+  assert.equal(step(sharedExpeditionRouteWarnings([first], team, 2000)).searchKey, '19:0');
+  assert.equal(sharedExpeditionRouteWarnings([first, witness('sgcworld02', 'first')], team, 2000).size, 0);
+  assert.equal(sharedExpeditionRouteWarnings([first, { ...second, slot: first.slot }], team, 2000).size, 0);
+  assert.equal(sharedExpeditionRouteWarnings([first, witness('sgcworld02', 'other-team', 'sgc-squad-2')], team, 2000).size, 0);
+  assert.equal(sharedExpeditionRouteWarnings([first, second], 'sgc-squad-2', 2000).size, 0);
+  assert.equal(sharedExpeditionRouteWarnings([first, second], team, 1801000).size, 0);
+  const restored = JSON.parse(JSON.stringify([first, second]));
+  const warning = sharedExpeditionRouteWarnings(restored, team, 2000);
+  assert.equal(step(warning).searchKey, '21.5:0');
+  const personal = first.expeditionRoutes.map(record => ({ ...record, wins: 3, losses: 0 }));
+  assert.equal(step(warning, personal).searchKey, '19:0');
+  const blocked = rememberWaypointFailure([], origin, { x: 13, z: 0 }, 'No dry, clear ground near the planned waypoint', undefined, 1500);
+  assert.equal(step(warning, personal, blocked), null);
+});
 
 test('patrol avoids failed ground approaches after reload, then permits them after a personality-dependent cooldown', () => {
   const origin = { x: 0, z: 0 };
@@ -85,7 +166,14 @@ test('an expedition survives an unrelated interruption and skips an unreachable 
   const restored = JSON.parse(JSON.stringify(expedition));
   assert.equal(materialExpedition(restored, ['WoodenPlank', 'Nail']), restored);
   assert.deepEqual(restored.site, first);
-  recordExpeditionStep(restored, null, 'failed', 2000);
+  const interrupted = expeditionMove('one', { x: 80, z: 0 }, null, 'failed', 'A living on-foot survivor out of combat is required');
+  assert.equal(recordExpeditionStep(restored, interrupted.pending, interrupted.receipt, interrupted.npc, 1800), null);
+  assert.deepEqual(restored.checked, []);
+  assert.deepEqual(restored.failures, {});
+  assert.deepEqual(restored.site, first);
+  const blocked = { ...interrupted.receipt, detail: '45s ohne Fortschritt, dist=14' };
+  assert.equal(recordExpeditionStep(restored, interrupted.pending, blocked, { ...interrupted.npc, fighting: 1 }, 1900), null);
+  assert.equal(recordExpeditionStep(restored, interrupted.pending, blocked, interrupted.npc, 2000), 'stalled');
   assert.equal(restored.checked[0].outcome, 'blocked');
   assert.deepEqual(nextExpeditionStep(restored, origin, sites, [], 3000), { x: 0, y: 0, z: 80 });
   assert.deepEqual(restored.site, second);
@@ -94,8 +182,12 @@ test('an expedition survives an unrelated interruption and skips an unreachable 
 test('a surveyed building is distinguished from blocked access and blocked entries expire', () => {
   const site = { x: 20, z: 0, kind: 'InfectedVillage' };
   const expedition = materialExpedition(null, ['Paper']);
-  assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 0).searchKey, '20:0');
-  recordExpeditionStep(expedition, '20:0', 'done', 10);
+  const approach = nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 0);
+  assert.equal(approach.searchKey, '20:0');
+  const move = expeditionMove('two', approach, approach.searchKey, 'done');
+  assert.equal(recordExpeditionStep(expedition, move.pending, move.receipt, { ...move.npc, pos_x: 0 }, 9), null);
+  assert.deepEqual(expedition.checked, []);
+  assert.equal(recordExpeditionStep(expedition, move.pending, move.receipt, move.npc, 10), 'arrived');
   assert.equal(expedition.checked[0].outcome, 'approached');
   assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 20), null);
   assert.equal(nextExpeditionStep(expedition, { x: 0, z: 0 }, [site], [site], 1800021).searchKey, '20:0');
@@ -128,6 +220,37 @@ test('a temporarily blocked building approach does not count as surveyed', () =>
   assert.deepEqual(expedition.checked, []);
   const step = nextExpeditionStep(expedition, origin, [building], [building], avoidance[0].until, avoidance);
   assert.equal(step.searchKey, '20:0');
+});
+
+test('the isolated route probe requires two native receipts and observed arrival on the alternate', () => {
+  const npc = { alive: 1, spawned: 1, name: 'Resource fixture 0', classname: 'eAI_SurvivorM_Mirek',
+    sgc_team: 'sgc-squad-1', pos_x: 0, pos_z: 0 };
+  const start = { npc };
+  const blockedBuilding = { x: 33, z: 0 };
+  const alternateBuilding = { x: 0, z: 48 };
+  const input = { start, blockedBuilding, alternateBuilding };
+  const first = verifyRouteRecovery(input);
+  assert.deepEqual(first, { x: 27, y: 0, z: 0, searchKey: '33:0' });
+  const blocked = { id: 'sgc-world-resource-fixture-first', action: 'move_to', status: 'failed',
+    detail: 'No dry, clear ground near the planned waypoint' };
+  const failure = { waypoint: first, snapshot: { npc, command: blocked } };
+  assert.throws(() => verifyRouteRecovery({ ...input, failure: {
+    ...failure, snapshot: { npc: { ...npc, fighting: 1 }, command: blocked },
+  } }), /healthy on-foot/);
+  assert.throws(() => verifyRouteRecovery({ ...input, failure: {
+    ...failure, snapshot: { npc, command: { ...blocked, detail: 'Move interrupted during combat' } },
+  } }), /native clearance refusal/);
+  const alternate = verifyRouteRecovery({ ...input, failure });
+  assert.deepEqual(alternate, { x: 0, y: 0, z: 42, searchKey: '0:48' });
+  const command = { id: 'sgc-world-resource-fixture-second', action: 'move_to', status: 'done' };
+  const arrival = { waypoint: alternate, snapshot: { npc: { ...npc, pos_z: 40 }, command } };
+  assert.throws(() => verifyRouteRecovery({ ...input, failure, arrival: {
+    ...arrival, snapshot: { npc, command },
+  } }), /observed arrival/);
+  assert.deepEqual(verifyRouteRecovery({ ...input, failure, arrival }), {
+    BlockedReceipt: blocked.id, BlockedOutcome: 'clearance', AlternateReceipt: command.id, AlternateDistanceMetres: 2,
+    Buildings: [{ key: '33:0', outcome: 'blocked' }, { key: '0:48', outcome: 'approached' }],
+  });
 });
 
 test('a paper expedition can choose nearby industrial loot over distant residential areas', () => {
@@ -172,6 +295,33 @@ test('hunger suspends construction even when the survivor must search for food',
   assert.deepEqual(resumed.missing, ['Nail']);
 });
 
+test('hunger selects a safe sealed can at zero reported quantity only with a usable opener', () => {
+  const beans = { classname: 'BakedBeansCan', food_safe: true, quantity: 0, health: 80 };
+  const opener = { classname: 'CanOpener', health: 70, quantity: 0 };
+  const input = { npc: { water: 4500, energy: 1750, stomach_volume: 0 }, inventory: [beans, opener], nearby: [], now: 200 };
+  assert.deepEqual(survivalResponse(input), { need: 'hunger', goal: 'eat', action: { action: 'eat', text: 'BakedBeansCan' },
+    key: 'eat:BakedBeansCan' });
+  assert.deepEqual(survivalResponse({ ...input, retryAfter: new Map([['eat:BakedBeansCan', 201]]) }), { need: 'hunger' });
+  assert.deepEqual(survivalResponse({ ...input, inventory: [{ ...beans, food_safe: false }, opener] }), { need: 'hunger' });
+  assert.deepEqual(survivalResponse({ ...input, inventory: [{ ...beans, quantity: 20 }, { ...opener, health: 0 }] }),
+    { need: 'hunger' });
+  const opened = { ...beans, classname: 'BakedBeansCan_Opened', quantity: 150 };
+  assert.deepEqual(survivalResponse({ ...input, inventory: [beans, opener, opened] }).action, { action: 'eat' });
+});
+
+test('unusable provisions do not block safe resupply and safe sealed food can justify finding an opener', () => {
+  const beans = { classname: 'BakedBeansCan', food_safe: true, quantity: 0, health: 80 };
+  const apple = { classname: 'Apple', food_safe: false, quantity: 100, health: 70 };
+  const soda = { classname: 'SodaCan_Cola', liquid_safe: false, quantity: 100, health: 70 };
+  const opener = { classname: 'CanOpener' };
+  const input = { npc: { water: 1750, energy: 1750 }, inventory: [beans, apple, soda], reachableLoot: [beans, apple, soda, opener] };
+  assert.deepEqual(provisionSupplies(input), { packaged: undefined, emergencyFruit: apple, opener, drink: soda });
+  const ready = { ...soda, liquid_safe: true };
+  const supplied = provisionSupplies({ ...input, inventory: [beans, ready, { ...opener, health: 70 }] });
+  assert.deepEqual(supplied, { packaged: undefined, emergencyFruit: undefined, opener: undefined, drink: undefined });
+  assert.equal(provisionSupplies({ ...input, reachableLoot: [opener] }).opener, opener);
+});
+
 test('bleeding keeps a construction plan suspended until the observed wound clears', () => {
   const profile = agentProfile('viktor');
   const observation = { projectId: 'clan:settlement', stage: 'frames', missing: ['WoodenPlank'], supported: true };
@@ -212,6 +362,40 @@ test('bleeding selects a nearby dressing over provisioning and respects failed p
   assert.deepEqual(survivalResponse({ ...input, nearby: input.nearby.slice(0, 2) }), { need: 'bleeding' });
   assert.deepEqual(survivalResponse({ ...input, retryAfter: new Map([['pickup:BandageDressing', 201], ['pickup:Rag', 201]]) }),
     { need: 'bleeding' });
+});
+
+test('bleeding can use a native spare-garment recipe when dressings are unavailable', () => {
+  const shirt = { classname: 'TShirt_Blue', health: 70, rag_source: true };
+  const knife = { classname: 'KitchenKnife', health: 50 };
+  const context = {
+    npc: { bleeding: true, pos_y: 10 },
+    inventory: [shirt, knife],
+    nearby: [],
+    now: 200,
+    nativeSpareRags: true,
+  };
+  const treatment = survivalResponse(context);
+  assert.deepEqual(treatment, {
+    need: 'bleeding', goal: 'craft_dressing', key: 'cut_rags:TShirt_Blue',
+    action: { action: 'sgc_cut_spare_rags', text: 'TShirt_Blue', target: 'KitchenKnife' },
+  });
+  assert.equal(survivalGoal(treatment, new Map([['place_clan_wall', {}]])), 'craft_dressing');
+  const rag = { kind: 'item', classname: 'Rag', y: 10, distance: 1 };
+  assert.equal(survivalResponse({ ...context, nearby: [rag] }).goal, 'find_dressing');
+  assert.deepEqual(survivalResponse({ ...context, inventory: [shirt, knife, { ...rag, health: 50, quantity: 1 }] }),
+    { need: 'bleeding', nativeBandaging: true });
+
+  for (const change of [
+    { nativeSpareRags: false },
+    { inventory: [shirt] },
+    { inventory: [{ ...shirt, rag_source: undefined }, knife] },
+    { inventory: [{ ...shirt, worn: true }, knife] },
+    { inventory: [shirt, { ...knife, health: 0 }] },
+    { npc: { ...context.npc, in_hands: 'Pitchfork' } },
+    { retryAfter: new Map([['cut_rags:TShirt_Blue', 201]]) },
+  ]) {
+    assert.deepEqual(survivalResponse({ ...context, ...change }), { need: 'bleeding' });
+  }
 });
 
 test('thirst prioritizes a safe held drink and approaches an observed reachable well', () => {
@@ -265,8 +449,10 @@ test('cautious and bold agents recover from the same navigation failures differe
   const recording = profile => {
     const expedition = materialExpedition(null, ['Nail']);
     expedition.site = site;
-    recordExpeditionStep(expedition, '60:10', 'failed', 100, profile);
-    recordExpeditionStep(expedition, '60:10', 'failed', 200, profile);
+    for (const at of [100, 200]) {
+      const move = expeditionMove('walk-' + at, site, '60:10', 'failed', 'No dry, clear ground near the planned waypoint');
+      recordExpeditionStep(expedition, move.pending, move.receipt, move.npc, at, profile);
+    }
     return expedition.checked[0];
   };
   assert.equal(recording(cautious).outcome, 'unreachable_for_expedition');
@@ -334,36 +520,15 @@ test('changes to supply needs carry forward location-specific access failures', 
   assert.equal(next.failures['100:200'].count, 2);
 });
 
-test('bleeding can use a native spare-garment recipe when dressings are unavailable', () => {
-  const shirt = { classname: 'TShirt_Blue', health: 70, rag_source: true };
-  const knife = { classname: 'KitchenKnife', health: 50 };
-  const context = {
-    npc: { bleeding: true, pos_y: 10 },
-    inventory: [shirt, knife],
-    nearby: [],
-    now: 200,
-    nativeSpareRags: true,
-  };
-  const treatment = survivalResponse(context);
-  assert.deepEqual(treatment, {
-    need: 'bleeding', goal: 'craft_dressing', key: 'cut_rags:TShirt_Blue',
-    action: { action: 'sgc_cut_spare_rags', text: 'TShirt_Blue', target: 'KitchenKnife' },
-  });
-  assert.equal(survivalGoal(treatment, new Map([['place_clan_wall', {}]])), 'craft_dressing');
-  const rag = { kind: 'item', classname: 'Rag', y: 10, distance: 1 };
-  assert.equal(survivalResponse({ ...context, nearby: [rag] }).goal, 'find_dressing');
-  assert.deepEqual(survivalResponse({ ...context, inventory: [shirt, knife, { ...rag, health: 50, quantity: 1 }] }),
-    { need: 'bleeding', nativeBandaging: true });
-
-  for (const change of [
-    { nativeSpareRags: false },
-    { inventory: [shirt] },
-    { inventory: [{ ...shirt, rag_source: undefined }, knife] },
-    { inventory: [{ ...shirt, worn: true }, knife] },
-    { inventory: [shirt, { ...knife, health: 0 }] },
-    { npc: { ...context.npc, in_hands: 'Pitchfork' } },
-    { retryAfter: new Map([['cut_rags:TShirt_Blue', 201]]) },
-  ]) {
-    assert.deepEqual(survivalResponse({ ...context, ...change }), { need: 'bleeding' });
-  }
+test('dressing pickup selects reachable same-level supplies only when reserves are empty', () => {
+  const npc = { pos_y: 10 };
+  const observations = [
+    { kind: 'item', classname: 'Rag', distance: 1, y: 12 },
+    { kind: 'item', classname: 'Rag', distance: 7, y: 10 },
+    { kind: 'item', classname: 'BandageDressing', distance: 4, y: 10 },
+  ];
+  assert.equal(dressingPickup(npc, [], observations, 100), observations[2]);
+  assert.equal(dressingPickup(npc, [], observations, 100, undefined, new Map([['BandageDressing', 105]])), observations[1]);
+  assert.equal(dressingPickup(npc, [{ classname: 'Rag', health: 50, quantity: 1 }], observations, 100), undefined);
+  assert.equal(dressingPickup({}, [], observations, 100), undefined);
 });

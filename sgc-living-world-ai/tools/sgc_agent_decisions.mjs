@@ -1,3 +1,5 @@
+import { learnedGoalUtility } from './sgc_experiential_memory.mjs';
+
 export function terminalReceipt(pending, command) {
   if (!pending?.id || pending.id !== command?.id || !['done', 'failed'].includes(command.status)) return null;
   return { id: pending.id, goal: pending.goal, status: command.status, detail: command.detail ?? '' };
@@ -10,6 +12,13 @@ export function provisionNeed(npc) {
 }
 
 const dressingTypes = new Set(['BandageDressing', 'Rag']);
+// These vanilla classes have sealed and _Opened variants in the installed game.
+const sealedFood = new Set(['TacticalBaconCan', 'PeachesCan', 'BakedBeansCan', 'SpaghettiCan', 'SardinesCan',
+  'TunaCan', 'Pajka', 'Pate', 'BrisketSpread']);
+const readyPackagedFood = new Set(['Crackers', 'Zagorky']);
+const fruit = new Set(['Apple', 'Pear', 'Plum']);
+const portableDrink = new Set(['SodaCan_Cola', 'SodaCan_Pipsi', 'SodaCan_Spite', 'SodaCan_Kvass']);
+const openerClass = /^CanOpener$|Knife|Machete|Cleaver|Screwdriver|Hacksaw/;
 
 export function hasUsableDressing(inventory) {
   return inventory.some(item => dressingTypes.has(item.classname) && item.health > 0 && item.quantity > 0);
@@ -42,6 +51,36 @@ export function spareRagRecipe(npc, inventory, now, retryAfter) {
   };
 }
 
+function isReadyFood(item) {
+  return item.food_safe && item.health > 0 && item.quantity > 0 && !sealedFood.has(item.classname);
+}
+
+function isSafeSealedFood(item) {
+  return item.food_safe && item.health > 0 && sealedFood.has(item.classname);
+}
+
+function isReadyDrink(item) {
+  return item.liquid_safe && item.health > 0 && item.quantity > 0;
+}
+
+function hasCanOpeningTool(inventory) {
+  return inventory.some(item => item.health > 0 && openerClass.test(item.classname));
+}
+
+export function provisionSupplies({ npc, inventory, reachableLoot }) {
+  const canOpen = hasCanOpeningTool(inventory);
+  const usefulFood = inventory.filter(item => isReadyFood(item) || (canOpen && isSafeSealedFood(item)));
+  const packaged = usefulFood.length < 2 ? reachableLoot.find(item => (readyPackagedFood.has(item.classname)
+    || (canOpen && sealedFood.has(item.classname))) && !usefulFood.some(held => held.classname === item.classname)) : undefined;
+  const emergencyFruit = usefulFood.length === 0 && npc.energy < 2600
+    ? reachableLoot.find(item => fruit.has(item.classname)) : undefined;
+  const opener = npc.energy < 1800 && !canOpen && inventory.some(isSafeSealedFood)
+    ? reachableLoot.find(item => openerClass.test(item.classname)) : undefined;
+  const drink = npc.water < 3500 && !inventory.some(isReadyDrink)
+    ? reachableLoot.find(item => portableDrink.has(item.classname)) : undefined;
+  return { packaged, emergencyFruit, opener, drink };
+}
+
 export function survivalResponse({ npc, inventory, nearby, food, drink, retryAfter, lootRetryAfter, now, nativeSpareRags }) {
   const canTry = key => now >= (retryAfter?.get(key) ?? 0);
   if (npc.bleeding) {
@@ -59,14 +98,20 @@ export function survivalResponse({ npc, inventory, nearby, food, drink, retryAft
   if (!need) return null;
   if (npc.stomach_volume > 1150) return { need, digesting: true };
 
-  const hasReady = field => inventory.some(item => item[field] && item.quantity > 0 && item.health > 0);
   const thirst = npc.water < 1800;
   const hunger = npc.energy < 1800;
-  if (thirst && canTry('drink') && hasReady('liquid_safe')) {
+  if (thirst && canTry('drink') && inventory.some(isReadyDrink)) {
     return { need, goal: 'drink', action: { action: 'drink' }, key: 'drink' };
   }
-  if (hunger && canTry('eat') && hasReady('food_safe')) {
-    return { need, goal: 'eat', action: { action: 'eat' }, key: 'eat' };
+  if (hunger) {
+    if (canTry('eat') && inventory.some(isReadyFood)) {
+      return { need, goal: 'eat', action: { action: 'eat' }, key: 'eat' };
+    }
+    const can = hasCanOpeningTool(inventory) && inventory.find(item => isSafeSealedFood(item)
+      && canTry('eat:' + item.classname));
+    if (can) {
+      return { need, goal: 'eat', action: { action: 'eat', text: can.classname }, key: 'eat:' + can.classname };
+    }
   }
   if (thirst) {
     const well = nearby.filter(entity => entity.kind === 'water'
@@ -99,7 +144,7 @@ export function survivalGoal(survival, actions) {
   return searchGoals.find(goal => actions.has(goal)) ?? null;
 }
 
-export function rankGoals(goals, profile) {
+export function rankGoals(goals, profile, experientialMemory) {
   const { ratings, traits } = profile;
   const scores = {
     patrol: ratings.explore * 6 + traits.curiosity / 10,
@@ -112,7 +157,17 @@ export function rankGoals(goals, profile) {
     gather_weapon: ratings.pvp * 5 + traits.ambition / 10,
     gather_ammo: ratings.pvp * 5 + traits.discipline / 10,
   };
-  return [...goals].sort((first, second) => (scores[second] ?? 20) - (scores[first] ?? 20));
+  const domainForGoal = goal => {
+    if (['gather_supply', 'gather_weapon', 'gather_ammo', 'loot_airdrop', 'search_building'].includes(goal)) return 'resource';
+    if (['patrol', 'approach_raid_entry', 'raid_bs_entry'].includes(goal)) return 'navigation';
+    if (goal === 'greet_survivor') return 'social';
+    return 'construction';
+  };
+  return [...goals].sort((first, second) => {
+    const firstScore = (scores[first] ?? 20) + learnedGoalUtility(experientialMemory, domainForGoal(first), first) * 6;
+    const secondScore = (scores[second] ?? 20) + learnedGoalUtility(experientialMemory, domainForGoal(second), second) * 6;
+    return secondScore - firstScore;
+  });
 }
 
 export function modelDecisionKey(options, lastFind, marketLead) {
