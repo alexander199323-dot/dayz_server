@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-const tools = ['sgc_world_population', 'sgc_agent_profiles', 'sgc_agent_decisions', 'sgc_expeditions',
+const tools = ['sgc_world_population', 'sgc_agent_profiles', 'sgc_agent_decisions', 'sgc_expeditions', 'sgc_experiential_memory',
   'sgc_goal_plan', 'sgc_reasoning', 'sgc_snapshots', 'sgc_resource_knowledge', 'sgc_settlements', 'sgc_trader_directory'];
 const arena = ['sgc-agent-registry', 'sgc-world-roles', 'sgc-survivor-personalities'];
 const readJson = async file => JSON.parse(await readFile(file, 'utf8'));
@@ -86,7 +86,7 @@ test('the planner resumes a cold settlement project and keeps unverified constru
   const reservations = slots.map((slot, index) => ({
     slot, resource: 'MetalPlate', quantity: 1, expiresAt: now + 600000, commandId: 'supply-' + index,
   }));
-  const headquarters = slots.map((slot, index) => ({ kind: 'headquarters', x: 144, z: 150, id: 'hq-' + index, slot }));
+  const headquarters = slots.map((slot, index) => ({ kind: 'headquarters', x: 146, z: 150, id: 'hq-' + index, slot }));
   const pending = slots.map((slot, index) => ({
     id: receipts[index], slot, goal: 'place_clan_foundation', at: now - 50000,
     step: { kind: 'frame', ...sites[index] },
@@ -182,6 +182,279 @@ test('the planner resumes a cold settlement project and keeps unverified constru
   }
 });
 
+async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRouteReceipt = false, craftDressing = false) {
+  const parent = await realpath(tmpdir());
+  const root = await mkdtemp(join(parent, 'sgc-wall-supply-'));
+  const bridge = join(root, 'profiles', 'IsuSurvivor');
+  const checkout = join(root, 'checkout');
+  let child;
+  let exited;
+  t.after(async () => {
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+    assert.equal(dirname(await realpath(root)), parent);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  await copyPlannerFixture(checkout);
+
+  const mission = 'mpmissions/empty.deerisle';
+  const settings = mission + '/expansion/settings';
+  const costs = [
+    { ClassName: 'BSBB_HQ_T1', Materials: [{ ClassName: 'Nail', Amount: 1 }] },
+    { ClassName: 'BSBB_FOUND4_FR', Materials: [{ ClassName: 'Nail', Amount: 1 }] },
+    { ClassName: 'BSBB_FOUND4_T1', Materials: [{ ClassName: 'Nail', Amount: 1 }] },
+    { ClassName: 'BSBB_WALL4_FR', Materials: [{ ClassName: 'WoodenPlank', Amount: 4 }, { ClassName: 'Nail', Amount: 6 }] },
+  ];
+  await writeFixture(root,
+    [settings + '/SpawnSettings.json', { SpawnLocations: [{ Name: 'fixture', Positions: [[148, 1, 150]] }] }],
+    [mission + '/env/zombie_territories.xml', '<zone name="InfectedVillage" x="220" z="220" />'],
+    [mission + '/mapgrouppos.xml', '<group name="Land_House" pos="168 1 150" />'],
+    [mission + '/db/types.xml', '<type name="Nail"><nominal>1</nominal></type>'],
+    ['profiles/BS_BaseBuilding/bs_config.json', { CostOverrides: costs, FreeBuild: { Enabled: true },
+      Placement: { WorldCollision: true }, Pieces: { MaterialsRadius: 3 } }],
+    ['profiles/BS_BaseBuilding/bs_territory.json', { Territory: { System: 1 }, BSTerritory: { AllowBuildOutsideTerritory: true } }]);
+
+  const now = Date.now();
+  const team = 'sgc-squad-1';
+  const slot = 'sgcworld01';
+  const priorAction = { id: 'fixture-prior-supply', goal: 'seek_base_material',
+    routeOrigin: { x: 120, z: 150 }, site: { action: 'move_to', x: 148, z: 150 } };
+  const replayRoutes = replayRouteReceipt ? [{
+    key: '8:9:37:38', at: now - 1000, lastReceipt: 'fixture-latest-route-receipt',
+    wins: 2, losses: 1, lastOutcome: 'arrived', observedTeam: team,
+    receiptIds: [priorAction.id, 'fixture-intervening-route-receipt', 'fixture-latest-route-receipt'],
+  }] : undefined;
+  const shirt = { classname: 'TShirt_Blue', health: 100, rag_source: true };
+  const knife = { classname: 'KitchenKnife', health: 100 };
+  const snapshot = {
+    uptime: 180,
+    npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: 5000, ...(bleeding && { bleeding: true }),
+      name: 'Planner supply fixture',
+      sgc_team: team, sgc_faction: 'raiders', pos_x: 147.8, pos_y: 1, pos_z: 150 },
+    command: { id: priorAction.id, status: 'done', action: 'move_to', detail: 'Expedition approach — fixture' },
+    inventory: [
+      { classname: 'BSBB_Blueprint', health: 100, quantity: 1 },
+      { classname: 'Hammer', health: 100, quantity: 1 },
+      { classname: 'WoodenPlank', health: 100, quantity: 1, in_hands: 1 },
+      { classname: 'Nail', health: 100, quantity: 1 },
+      ...(craftDressing ? [shirt, knife] : []),
+    ],
+    nearby: stockDressing && !craftDressing ? [{ kind: 'item', classname: 'BandageDressing', distance: 4, y: 1 }] : [],
+    world: { time: '12:00' },
+  };
+  const completed = [];
+  for (let index = 0; index < 4; index += 1) {
+    const x = 150 + index * 4;
+    completed.push({ kind: 'frame', x, z: 150, id: 'frame-' + index, slot });
+    completed.push({ kind: 'floor', x, z: 150, id: 'floor-' + index, slot });
+  }
+  await writeFixture(root,
+    ['profiles/IsuSurvivor/state_' + slot + '.json', snapshot],
+    ['profiles/IsuSurvivor/state_viktor.json', { uptime: 180, sgc_native_anchor_restore: 1, npc: { alive: 1, spawned: 1 } }],
+    ['profiles/IsuSurvivor/state_birgit.json', { uptime: 180, npc: { alive: 1, spawned: 1 } }],
+    ['profiles/IsuSurvivor/sgc_world_memory_' + slot + '.json', { goalPlan: {
+      projectId: team + ':settlement', objective: 'establish_settlement', stage: 'wallFrames',
+      status: 'active', startedAt: now - 120000, failures: 0, missing: [],
+      history: [{ status: 'active', reason: 'Fixture stage active.', at: now - 120000 }],
+    }, recent: [], pendingAction: priorAction, expeditionRoutes: replayRoutes }],
+    ['profiles/IsuSurvivor/sgc_construction_' + team + '.json', { version: 1, members: [slot], freeBuild: true, completed }],
+    ['profiles/IsuSurvivor/sgc_reservations_' + team + '.json', { version: 1, reservations: [] }],
+    [mission + '/storage_1/expansion/ai/SGC_birgit/group.bin', 'fixture archive']);
+
+  const companionState = join(bridge, 'state_birgit.json');
+  const companionMailbox = join(bridge, 'commands_birgit.json');
+  const priorBoot = new Date(now - 75000);
+  await utimes(companionState, priorBoot, priorBoot);
+
+  child = spawn(process.execPath, [join(checkout, 'tools', 'sgc_world_population.mjs'), '--apply', '--target=4', '--learn-expedition-routes'],
+    { cwd: checkout, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  exited = once(child, 'exit');
+  let log = '';
+  child.stdout.on('data', data => { log += data; });
+  child.stderr.on('data', data => { log += data; });
+  const deadline = Date.now() + (bleeding ? 45000 : 18000);
+  let command;
+  let companionRestore;
+  while (!command && Date.now() < deadline) {
+    assert.equal(child.exitCode, null, log);
+    const restore = await readMailbox(companionMailbox);
+    if (restore) {
+      assert.equal(companionRestore, undefined);
+      assert.equal(restore.action, 'sgc_restore_survivor');
+      assert.equal(restore.x, 0);
+      assert.equal(restore.z, 0);
+      companionRestore = restore.id;
+      await writeFile(companionState, JSON.stringify({ uptime: 180, npc: { alive: 1, spawned: 1 },
+        command: { ...restore, status: 'done' } }));
+      await unlink(companionMailbox);
+    }
+    command = await readMailbox(join(bridge, 'commands_' + slot + '.json'));
+    if (!command) await delay(80);
+  }
+
+  assert.ok(command, log || 'Planner did not issue a wall-supply action.');
+  if (stockDressing) {
+    assert.equal(command.action, craftDressing ? 'sgc_cut_spare_rags' : 'pickup', log);
+    assert.equal(command.text, craftDressing ? shirt.classname : 'BandageDressing', log);
+    const memoryPath = join(bridge, 'sgc_world_memory_' + slot + '.json');
+    const memory = await readJson(memoryPath);
+    assert.equal(memory.goalPlan.status, bleeding ? 'suspended' : 'active');
+    assert.equal(memory.goalPlan.stage, 'wallFrames');
+    if (bleeding) {
+      const commandPath = join(bridge, 'commands_' + slot + '.json');
+      const statePath = join(bridge, 'state_' + slot + '.json');
+      const anchorPath = join(bridge, 'state_viktor.json');
+      const dressingClass = craftDressing ? 'Rag' : 'BandageDressing';
+      const ownedAfterRecipe = craftDressing
+        ? snapshot.inventory.filter(item => item !== shirt).map(item => item === knife ? { ...knife, health: 95 } : item)
+        : snapshot.inventory;
+      if (craftDressing) {
+        assert.equal(command.target, knife.classname, log);
+        const recipeReceipt = { ...command, status: 'done', detail: 'Fixture garment consumed and tool worn.' };
+        await unlink(commandPath);
+        await writeFixture(root, ['profiles/IsuSurvivor/state_' + slot + '.json', {
+          ...snapshot,
+          inventory: ownedAfterRecipe,
+          nearby: [{ kind: 'item', classname: dressingClass, distance: 1, y: 1 }],
+          command: recipeReceipt,
+        }]);
+        command = null;
+        const pickupDeadline = Date.now() + 12000;
+        while (!command && Date.now() < pickupDeadline) {
+          assert.equal(child.exitCode, null, log);
+          const heartbeat = new Date();
+          await utimes(statePath, heartbeat, heartbeat);
+          await utimes(anchorPath, heartbeat, heartbeat);
+          await delay(100);
+          command = await readMailbox(commandPath);
+        }
+        assert.equal(command?.action, 'pickup', log);
+        assert.equal(command?.text, dressingClass, log);
+      }
+      await unlink(commandPath);
+      const pickedUp = {
+        ...snapshot,
+        inventory: [...ownedAfterRecipe, { classname: dressingClass, health: 100, quantity: 1 }],
+        nearby: [],
+        command: { ...command, status: 'done', detail: 'Fixture pickup verified.' },
+      };
+      await writeFixture(root, ['profiles/IsuSurvivor/state_' + slot + '.json', pickedUp]);
+
+      const bleedingDeadline = Date.now() + 6500;
+      while (Date.now() < bleedingDeadline) {
+        assert.equal(child.exitCode, null, log);
+        assert.equal(await readMailbox(commandPath), null, 'Planner dispatched an action while bleeding.');
+        const heartbeat = new Date();
+        await utimes(statePath, heartbeat, heartbeat);
+        await utimes(anchorPath, heartbeat, heartbeat);
+        await delay(100);
+      }
+      const suspended = await readJson(memoryPath);
+      assert.equal(suspended.goalPlan.status, 'suspended');
+      assert.equal(suspended.goalPlan.projectId, team + ':settlement');
+      assert.equal(suspended.pendingAction, null);
+
+      const treated = {
+        ...pickedUp,
+        npc: { ...pickedUp.npc, bleeding: false },
+        inventory: ownedAfterRecipe,
+        command: { ...command, status: 'done', detail: 'Fixture treatment cleared bleeding.' },
+      };
+      await writeFixture(root, ['profiles/IsuSurvivor/state_' + slot + '.json', treated]);
+
+      let resumedCommand;
+      while (!resumedCommand && Date.now() < deadline) {
+        assert.equal(child.exitCode, null, log);
+        resumedCommand = await readMailbox(commandPath);
+        if (!resumedCommand) {
+          const heartbeat = new Date();
+          await utimes(statePath, heartbeat, heartbeat);
+          await utimes(anchorPath, heartbeat, heartbeat);
+          await delay(100);
+        }
+      }
+      if (!resumedCommand) {
+        const finalState = await readJson(statePath);
+        const finalMemory = await readJson(memoryPath);
+        assert.fail(JSON.stringify({ npc: finalState.npc, command: finalState.command,
+          goalPlan: finalMemory.goalPlan, pendingAction: finalMemory.pendingAction, log }));
+      }
+      assert.equal(resumedCommand.action, 'sgc_stage_bs_wall_supply', log);
+      assert.equal(resumedCommand.target, 'BSBB_WALL4_FR', log);
+      assert.equal(resumedCommand.text, 'WoodenPlank', log);
+      const resumed = await readJson(memoryPath);
+      assert.equal(resumed.goalPlan.status, 'active');
+      assert.equal(resumed.goalPlan.projectId, team + ':settlement');
+      assert.equal(resumed.goalPlan.stage, 'wallFrames');
+      return;
+    }
+    return;
+  }
+  assert.equal(command.action, 'sgc_stage_bs_wall_supply', log);
+  assert.equal(command.target, 'BSBB_WALL4_FR', log);
+  assert.equal(command.text, 'WoodenPlank', log);
+  assert.ok(companionRestore, 'Companion was not restored through the production mailbox.');
+
+  const metricsPath = join(bridge, 'sgc_planner_metrics.json');
+  let workload;
+  while (!workload && Date.now() < deadline) {
+    assert.equal(child.exitCode, null, log);
+    try {
+      const metrics = await readJson(metricsPath);
+      ({ workload } = metrics);
+      assert.deepEqual(metrics.anchorRecovery, { viktor: 'admitted', birgit: 'admitted', hanna: 'archive_missing' });
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (!workload) await delay(80);
+  }
+  assert.ok(workload, log || 'Planner did not publish workload metrics.');
+  assert.equal(await readMailbox(join(bridge, 'commands_hanna.json')), null);
+  const { snapshots, strategicMemory, receiptToDispatch } = workload;
+  assert.equal(workload.pid, child.pid);
+  assert.ok(workload.elapsedMs > 0);
+  assert.ok(snapshots.decoded > 0 && snapshots.readAttempts >= snapshots.decoded);
+  assert.equal(snapshots.calls, snapshots.decoded + snapshots.missing + snapshots.unreadable);
+  assert.ok(snapshots.wallMs > 0);
+  assert.equal(strategicMemory.reads, 3);
+  assert.ok(strategicMemory.readWallMs > 0);
+  assert.equal(strategicMemory.replacements, 2);
+  const memory = await readFile(join(bridge, 'sgc_world_memory_' + slot + '.json'));
+  assert.ok(strategicMemory.replacementBytes > memory.length);
+  const savedMemory = JSON.parse(memory);
+  assert.equal(savedMemory.recent.at(-1).id, priorAction.id);
+  assert.equal(savedMemory.pendingAction, null);
+  if (replayRouteReceipt) {
+    assert.notEqual(priorAction.id, replayRoutes[0].lastReceipt);
+    assert.deepEqual(savedMemory.expeditionRoutes, replayRoutes);
+  } else {
+    assert.deepEqual(savedMemory.expeditionRoutes.map(({ lastReceipt, wins, losses, lastOutcome, observedTeam, receiptIds }) =>
+      ({ lastReceipt, wins, losses, lastOutcome, observedTeam, receiptIds })),
+      [{ lastReceipt: priorAction.id, wins: 1, losses: 0, lastOutcome: 'arrived', observedTeam: team,
+        receiptIds: [priorAction.id] }]);
+  }
+  assert.equal(receiptToDispatch.count, 1);
+  assert.equal(receiptToDispatch.pending, 0);
+  assert.equal(receiptToDispatch.dropped, 0);
+  assert.ok(receiptToDispatch.totalMs > 0);
+  assert.equal(receiptToDispatch.totalMs, receiptToDispatch.maxMs);
+  assert.equal(receiptToDispatch.buckets.reduce((sum, count) => sum + count, 0), 1);
+}
+
+test('the planner stages wall-frame materials at an owned floor before native construction', { timeout: 25000 },
+  t => runWallSupplyFixture(t, false));
+test('the planner stocks a dressing before building and retains the construction goal', { timeout: 25000 },
+  t => runWallSupplyFixture(t, true));
+test('a planner restart does not relearn a replayed non-latest route receipt', { timeout: 25000 },
+  t => runWallSupplyFixture(t, false, false, true));
+test('the planner pauses its saved construction stage while bleeding and resumes after treatment', { timeout: 55000 },
+  t => runWallSupplyFixture(t, true, true));
+test('the bleeding planner crafts and separately picks up rags before resuming the saved project', { timeout: 55000 },
+  t => runWallSupplyFixture(t, true, true, false, true));
+
 test('the target-30 planner restores eligible saves and accounts for every held slot', { timeout: 50000 }, async t => {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-roster-thirty-'));
@@ -206,7 +479,9 @@ test('the target-30 planner restores eligible saves and accounts for every held 
     [mission + '/db/types.xml', '<type name="Nail"><nominal>1</nominal></type>']);
 
   const slots = Array.from({ length: 27 }, (_, index) => 'sgcworld' + String(index + 1).padStart(2, '0'));
-  const canRestore = new Set(slots.slice(0, 18));
+  const canRestore = new Set(slots.slice(0, 14));
+  const guarded = ['sgcworld17', 'sgcworld18', 'sgcworld20'];
+  const unreadableMemory = new Map([['sgcworld15', '{"recent":['], ['sgcworld16', 'null']]);
   const prior = new Map();
   const current = new Map();
   const epoch = Date.now() - 4500;
@@ -219,13 +494,20 @@ test('the target-30 planner restores eligible saves and accounts for every held 
   });
   for (const [index, slot] of slots.entries()) {
     const id = index + 1;
-    if (id <= 18 || (id >= 24 && id <= 26)) prior.set(slot, snapshot(slot, id === 24 ? 0 : 1));
+    if (canRestore.has(slot) || id === 15 || id === 18 || id === 24) prior.set(slot, snapshot(slot, id === 24 ? 0 : 1));
     if (id === 19 || id === 20) current.set(slot, snapshot(slot));
     if (id === 21 || id === 22) current.set(slot, snapshot(slot, 0, 0, id === 21 ? 'failed' : 'running'));
     if (id === 23) current.set(slot, snapshot(slot, 0, 1));
-    if (id !== 25) {
-      await writeFixture(root, [mission + '/storage_1/expansion/ai/SGC_' + slot + '/group.bin', id === 26 ? '' : 'fixture archive']);
+    if (id !== 16 && id !== 17 && id !== 25) {
+      const archiveFile = id === 26 ? '1.bin' : 'group.bin';
+      await writeFixture(root, [mission + '/storage_1/expansion/ai/SGC_' + slot + '/' + archiveFile, 'fixture archive']);
     }
+  }
+  for (const slot of guarded) {
+    await writeFixture(root, ['profiles/IsuSurvivor/sgc-restore-attempted_' + slot + '.txt', 'fixture-attempt-' + slot]);
+  }
+  for (const [slot, bytes] of unreadableMemory) {
+    await writeFixture(root, ['profiles/IsuSurvivor/sgc_world_memory_' + slot + '.json', bytes]);
   }
   for (const [slot, state] of prior) {
     await writeFixture(root, ['profiles/IsuSurvivor/state_' + slot + '.json', state]);
@@ -233,7 +515,11 @@ test('the target-30 planner restores eligible saves and accounts for every held 
     await utimes(join(bridge, 'state_' + slot + '.json'), written, written);
   }
   await writeFixture(root, ['profiles/IsuSurvivor/state_sgcworld27.json', '{unreadable']);
-  for (const anchor of ['viktor', 'birgit', 'hanna']) current.set(anchor, snapshot(anchor));
+  for (const anchor of ['viktor', 'birgit']) current.set(anchor, snapshot(anchor));
+  const staleCompanion = 'profiles/IsuSurvivor/state_hanna.json';
+  await writeFixture(root, [staleCompanion, snapshot('hanna', 0)]);
+  const oldCompanion = new Date(epoch - 200000);
+  await utimes(join(root, staleCompanion), oldCompanion, oldCompanion);
   async function refreshHeartbeat() {
     const uptime = (Date.now() - epoch) / 1000;
     for (const [slot, state] of current) {
@@ -259,16 +545,47 @@ test('the target-30 planner restores eligible saves and accounts for every held 
   child.stderr.on('data', data => { log += data; });
 
   const restored = new Set();
+  let newAdmission = false;
   const metricsPath = join(bridge, 'sgc_planner_metrics.json');
   const deadline = Date.now() + 40000;
   let nextHeartbeat = Date.now();
   let recovery;
+  let workload;
   while (!recovery && Date.now() < deadline) {
     assert.equal(child.exitCode, null, log);
+    assert.equal(await readMailbox(join(bridge, 'commands_hanna.json')), null, 'Stale companion must stay held.');
     for (const slot of slots) {
       const mailbox = join(bridge, 'commands_' + slot + '.json');
       const command = await readMailbox(mailbox);
       if (!command) continue;
+      if (slot === 'sgcworld25') {
+        assert.equal(newAdmission, false, 'Unexpected second command for the newly admitted slot.');
+        assert.equal(command.action, 'spawn');
+        const state = snapshot(slot);
+        current.set(slot, { ...state, npc: { ...state.npc, name: command.text, sgc_team: command.target, sgc_faction: command.faction },
+          command: { ...command, status: 'done' } });
+        newAdmission = true;
+        await unlink(mailbox);
+        continue;
+      }
+      if (slot === 'sgcworld23') {
+        assert.equal(command.action, 'spawn');
+        assert.equal(command.text, 'Saved sgcworld23');
+        const state = snapshot(slot);
+        current.set(slot, { ...state, npc: { ...state.npc, name: command.text, sgc_team: command.target, sgc_faction: command.faction },
+          command: { ...command, status: 'done' } });
+        await unlink(mailbox);
+        continue;
+      }
+      if (slot === 'sgcworld24') {
+        assert.equal(command.action, 'spawn');
+        assert.equal(command.text, 'Saved sgcworld24');
+        const state = snapshot(slot);
+        current.set(slot, { ...state, npc: { ...state.npc, name: command.text, sgc_team: command.target, sgc_faction: command.faction },
+          command: { ...command, status: 'done' } });
+        await unlink(mailbox);
+        continue;
+      }
       assert.ok(canRestore.has(slot) && !restored.has(slot), 'Unexpected second or held-slot command for ' + slot);
       assert.equal(command.action, 'sgc_restore_survivor');
       const state = prior.get(slot);
@@ -284,22 +601,30 @@ test('the target-30 planner restores eligible saves and accounts for every held 
       nextHeartbeat = Date.now() + 900;
     }
     try {
-      recovery = (await readJson(metricsPath)).rosterRecovery;
+      ({ rosterRecovery: recovery, workload } = await readJson(metricsPath));
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
     if (!recovery) await delay(70);
   }
   assert.deepEqual(restored, canRestore, log);
+  assert.equal(newAdmission, true, log);
   assert.equal(recovery?.slots, 27, log);
-  assert.equal(recovery.probationCohorts, 4, 'The final two held-only cohorts must not delay the active roster.');
+  assert.equal(recovery.probationCohorts, 5, 'The final held-only cohort must not delay the active roster.');
   assert.deepEqual(recovery.counts, {
-    admitted: 20,
+    admitted: 19,
+    strategic_memory_unreadable: 2,
+    restore_review_required: 2,
     restore_refused: 1,
     restore_pending: 1,
-    recorded_death_review: 2,
-    archive_missing_for_saved_slot: 1,
     archive_unusable: 1,
     snapshot_unreadable: 1,
   });
+  for (const slot of guarded) {
+    assert.equal(await readFile(join(bridge, 'sgc-restore-attempted_' + slot + '.txt'), 'utf8'), 'fixture-attempt-' + slot);
+  }
+  for (const [slot, bytes] of unreadableMemory) {
+    assert.equal(await readFile(join(bridge, 'sgc_world_memory_' + slot + '.json'), 'utf8'), bytes);
+  }
+  assert.equal(workload.strategicMemory.readFailures, 2);
 });

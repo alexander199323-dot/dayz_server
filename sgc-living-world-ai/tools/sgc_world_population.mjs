@@ -1,28 +1,39 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { loadTraderDirectory, sellersFor } from './sgc_trader_directory.mjs';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { discoverSkill, normalizeExperientialMemory, recordExperience } from './sgc_experiential_memory.mjs';
-import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, rankGoals, shouldConsultModel, summarizePlannerWindow,
+import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow,
   spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt }
   from './sgc_agent_decisions.mjs';
-import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg, waypointAvailable }
+import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
+  sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
-import { readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { currentSurvivorDeath, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
-import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress,
+import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits,
   materialHandoffOpen, planClanHandoff, reconcileMaterialHandoff, recoverConstructionJournal,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
-  reserveHandoffApproach, reserveMaterialHandoff, settleConstructionStep, settleHandoffApproach } from './sgc_settlements.mjs';
-import { link, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+  reserveHandoffApproach, reserveMaterialHandoff, settleConstructionStep, settleHandoffApproach,
+  floorSupplyInventory, planSiteSupply, settlementAdditionalTarget, settlementAttachmentFields,
+  settlementFoundationSite, settlementStage, settlementWallTarget,
+  starterBoxEnclosure, starterBoxAdditionalStages } from './sgc_settlements.mjs';
+import { link, lstat, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { discoverSkill, normalizeExperientialMemory, recordExperience } from './sgc_experiential_memory.mjs';
 
 const server = fileURLToPath(new URL('../../', import.meta.url));
 const bridge = resolve(server, 'profiles/IsuSurvivor');
+const snapshotWork = { calls: 0, readAttempts: 0, decoded: 0, missing: 0, unreadable: 0, wallMs: 0 };
+const memoryWork = { reads: 0, readFailures: 0, readWallMs: 0, replacements: 0, replacementBytes: 0 };
+const receiptLatencyBoundsMs = [100, 500, 1000, 2500, 5000, 10000, 30000, 60000];
+const receiptWork = {
+  count: 0, dropped: 0, totalMs: 0, maxMs: 0, upperBoundsMs: receiptLatencyBoundsMs,
+  buckets: Array(receiptLatencyBoundsMs.length + 1).fill(0),
+};
 const spawnSettings = JSON.parse((await readFile(
   resolve(server, 'mpmissions/empty.deerisle/expansion/settings/SpawnSettings.json'), 'utf8',
 )).replace(/^\uFEFF/, ''));
@@ -48,6 +59,7 @@ const anchors = ['viktor', 'birgit', 'hanna'];
 const target = Number(process.argv.find(arg => arg.startsWith('--target='))?.split('=')[1] ?? 30);
 const apply = process.argv.includes('--apply');
 const learnExpeditionRoutes = process.argv.includes('--learn-expedition-routes');
+const shareExpeditionRoutes = learnExpeditionRoutes && process.argv.includes('--share-expedition-routes');
 const traders = await loadTraderDirectory().catch(error => { console.error(error.message); return []; });
 async function weaponClasses(categories) {
   const entries = await Promise.all(categories.map(category => readFile(resolve(server, 'profiles/ExpansionMod/Market', category + '.json'), 'utf8')
@@ -80,18 +92,40 @@ function nextSpawnPoint() {
 const sites = JSON.parse(await readFile(new URL('../arena/sgc-hostile-squad-sites.json', import.meta.url), 'utf8'));
 const bs = await readFile(resolve(server, 'profiles/BS_BaseBuilding/bs_config.json'), 'utf8')
   .then(raw => JSON.parse(raw.replace(/^\uFEFF/, ''))).catch(() => null);
+const bsTerritory = await readFile(resolve(server, 'profiles/BS_BaseBuilding/bs_territory.json'), 'utf8')
+  .then(raw => JSON.parse(raw.replace(/^\uFEFF/, ''))).catch(() => null);
+const allowSetting = value => value === true || value === 1;
+const bsFreeBuild = bsTerritory?.Territory?.System === 1 && allowSetting(bs?.FreeBuild?.Enabled)
+  && allowSetting(bs?.Placement?.WorldCollision) && allowSetting(bsTerritory?.BSTerritory?.AllowBuildOutsideTerritory);
 const buildingCost = className => bs?.CostOverrides?.find(entry => entry.ClassName === className)?.Materials ?? [];
 const headquartersCost = buildingCost('BSBB_HQ_T1');
 const foundationCost = buildingCost('BSBB_FOUND4_FR');
 const floorCost = buildingCost('BSBB_FOUND4_T1');
-
-function foundationSite(headquarters, index) {
-  return { x: headquarters.x + 6 + (index % 2) * 4, y: 0, z: headquarters.z + Math.floor(index / 2) * 4 };
-}
+const wallFrameCost = buildingCost('BSBB_WALL4_FR');
+const wallCost = buildingCost('BSBB_WALL4_PLK');
+const windowFrameCost = buildingCost('BSBB_WALLWIN_FR');
+const windowCost = buildingCost('BSBB_WALLWIN_PLK');
+const floorSupplyRadius = Number(bs?.Pieces?.MaterialsRadius);
 
 function missingMaterials(cost, inventory) {
-  return cost.filter(material => inventory.filter(held => held.classname === material.ClassName && held.health > 0)
-    .reduce((sum, held) => sum + Math.max(0, held.quantity), 0) < material.Amount);
+  const deficits = materialDeficits(cost, inventory);
+  return cost.filter(material => deficits[material.ClassName] > 0);
+}
+
+function unfinishedFloor(project) {
+  const { frames, floors } = constructionProgress(project);
+  return frames.find(frame => !floors.some(floor => floor.x === frame.x && floor.z === frame.z));
+}
+
+function bsSiteWork(inventory, nearby, position, site, index, bill, freeBuild) {
+  const stock = Boolean(freeBuild && site && floorSupplyRadius > 0);
+  const offset = (index % 2 ? 1 : -1) * (stock ? 2.2 : 2.5);
+  const stand = site && { x: site.x + offset, y: position.y, z: site.z };
+  const near = site && distance(position, site) <= 3 && (!stock || distance(position, stand) <= 0.85);
+  const approach = stand && { action: 'move_to', ...stand, y: 0,
+    ...(stock && distance(position, stand) <= 20 && { text: 'sgc_floor_supply_approach' }) };
+  const supply = planSiteSupply(bill, inventory, nearby, site, near ? position : stand, stock ? floorSupplyRadius : 0);
+  return { stock, near, approach, ...supply };
 }
 const sizes = [1, 2, 3, 4, 1, 2, 3, 4, 3, 4, 4, 4, 4, 4, 4];
 let squad = 0;
@@ -116,8 +150,17 @@ const roster = Array.from({ length: target - anchors.length }, (_, i) => {
   return agent;
 });
 
-function readSlot(slot) {
-  return readSurvivorSnapshot(resolve(bridge, 'state_' + slot + '.json'));
+function countSnapshotReadAttempt() {
+  snapshotWork.readAttempts += 1;
+}
+
+async function readSlot(slot) {
+  const started = performance.now();
+  snapshotWork.calls += 1;
+  const entry = await readSurvivorSnapshot(resolve(bridge, 'state_' + slot + '.json'), undefined, countSnapshotReadAttempt);
+  snapshotWork[entry === undefined ? 'unreadable' : entry === null ? 'missing' : 'decoded'] += 1;
+  snapshotWork.wallMs += performance.now() - started;
+  return entry;
 }
 
 function freshAlive(entry) {
@@ -149,14 +192,17 @@ async function waitForSpawn(agent, id, serverEpoch) {
   throw new Error('No spawn receipt for ' + agent.slot);
 }
 
-const fruit = new Set(['Apple', 'Pear', 'Plum']);
-const packagedFood = new Set(['TacticalBaconCan', 'PeachesCan', 'BakedBeansCan', 'SpaghettiCan', 'SardinesCan', 'TunaCan', 'Crackers', 'Zagorky', 'Pajka', 'Pate', 'BrisketSpread']);
-const portableDrink = new Set(['SodaCan_Cola', 'SodaCan_Pipsi', 'SodaCan_Spite', 'SodaCan_Kvass']);
-const buildingSupplies = new Set(['Hacksaw', 'HandSaw', 'Hatchet', 'WoodAxe', 'Nail', 'WoodenPlank', 'Rope']);
-const transferableMaterials = new Set(['Paper', 'Nail', 'WoodenPlank', 'WoodenLog', 'MetalPlate', 'MetalWire']);
-const settlementTools = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer' };
+const buildingSupplies = new Set(['Hacksaw', 'HandSaw', 'Hatchet', 'Hammer', 'WoodAxe', 'Nail', 'WoodenPlank', 'MetalWire', 'Rope']);
+const transferableMaterials = new Set(['Paper', 'Nail', 'WoodenPlank', 'WoodenLog', 'MetalPlate', 'MetalWire', 'BurlapSack']);
+const entryStages = Object.entries(starterBoxAdditionalStages);
+const entryGoals = entryStages.flatMap(([, item]) => [item.goal, item.approach]);
+const settlementTools = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer',
+  wallFrames: 'BSBB_Blueprint', walls: 'Hammer', windowFrames: 'BSBB_Blueprint', windows: 'Hammer',
+  ...Object.fromEntries(entryStages.map(([stage, item]) => [stage, item.tool])) };
 const settlementCosts = { blueprint: [{ ClassName: 'Paper', Amount: 1 }],
-  headquarters: headquartersCost, frames: foundationCost, floors: floorCost };
+  headquarters: headquartersCost, frames: foundationCost, floors: floorCost,
+  wallFrames: wallFrameCost, walls: wallCost, windowFrames: windowFrameCost, windows: windowCost,
+  ...Object.fromEntries(entryStages.map(([stage, item]) => [stage, buildingCost(item.classname)])) };
 const memoriesByTeam = new Map();
 const clanWork = new Map();
 const clanReservations = new Map();
@@ -165,6 +211,9 @@ const reservationPath = team => resolve(bridge, 'sgc_reservations_' + team + '.j
 const constructionPath = team => resolve(bridge, 'sgc_construction_' + team + '.json');
 const constructionSteps = {
   place_clan_hq: 'headquarters', place_clan_foundation: 'frame', finish_clan_floor: 'floor',
+  place_clan_wall: 'wallFrame', finish_clan_wall: 'wall',
+  place_clan_window: 'windowFrame', finish_clan_window: 'window',
+  ...Object.fromEntries(entryStages.map(([, item]) => [item.goal, item.kind])),
 };
 const constructionWork = {
   approach_clan_site: { cost: headquartersCost, requires: 'BSBB_Blueprint', stage: 'headquarters' },
@@ -173,14 +222,25 @@ const constructionWork = {
   place_clan_foundation: { cost: foundationCost, requires: 'BSBB_Blueprint', stage: 'frames' },
   approach_floor: { cost: floorCost, requires: 'Hammer', stage: 'floors' },
   finish_clan_floor: { cost: floorCost, requires: 'Hammer', stage: 'floors' },
+  approach_wall: { cost: wallFrameCost, requires: 'BSBB_Blueprint', stage: 'wallFrames' },
+  place_clan_wall: { cost: wallFrameCost, requires: 'BSBB_Blueprint', stage: 'wallFrames' },
+  approach_wall_finish: { cost: wallCost, requires: 'Hammer', stage: 'walls' },
+  finish_clan_wall: { cost: wallCost, requires: 'Hammer', stage: 'walls' },
+  approach_window: { cost: windowFrameCost, requires: 'BSBB_Blueprint', stage: 'windowFrames' },
+  place_clan_window: { cost: windowFrameCost, requires: 'BSBB_Blueprint', stage: 'windowFrames' },
+  approach_window_finish: { cost: windowCost, requires: 'Hammer', stage: 'windows' },
+  finish_clan_window: { cost: windowCost, requires: 'Hammer', stage: 'windows' },
+  ...Object.fromEntries(entryStages.flatMap(([stage, item]) => [item.goal, item.approach].map(goal =>
+    [goal, { cost: settlementCosts[stage], requires: item.tool, stage }]))),
 };
 
-async function savePlannerJson(file, data) {
+async function savePlannerJson(file, data, strategicMemory = false) {
   const temporary = file + '.' + randomUUID() + '.tmp';
-  await writeFile(temporary, JSON.stringify(data), { flag: 'wx' });
+  const contents = JSON.stringify(data);
+  await writeFile(temporary, contents, { flag: 'wx' });
   try {
     for (let attempt = 0; ; attempt++) {
-      try { await rename(temporary, file); return; } catch (error) {
+      try { await rename(temporary, file); break; } catch (error) {
         if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 3) throw error;
         await delay(25 * (attempt + 1));
       }
@@ -188,6 +248,10 @@ async function savePlannerJson(file, data) {
   } catch (error) {
     await unlink(temporary);
     throw error;
+  }
+  if (strategicMemory) {
+    memoryWork.replacements += 1;
+    memoryWork.replacementBytes += Buffer.byteLength(contents);
   }
 }
 
@@ -209,11 +273,16 @@ async function assignBuilder(agent, goal, site) {
   const candidates = await Promise.all(roster.filter(member => member.team === agent.team).map(async member => {
     const entry = await readSlot(member.slot);
     if (!freshAlive(entry) || member.returning || member.goalPlan?.status === 'abandoned') return null;
-    const { npc, inventory, command } = entry.snapshot;
+    const { npc, inventory, command, nearby } = entry.snapshot;
+    const available = project.freeBuild && ['finish_clan_floor', 'place_clan_foundation',
+      'place_clan_wall', 'finish_clan_wall', 'approach_wall', 'approach_wall_finish',
+      'place_clan_window', 'finish_clan_window', 'approach_window', 'approach_window_finish', ...entryGoals].includes(goal)
+      ? floorSupplyInventory(inventory, nearby ?? [], site,
+        { x: npc.pos_x, y: npc.pos_y, z: npc.pos_z }, floorSupplyRadius) : inventory;
     if (cannotBuild(npc)
       || (command.status === 'running' && !(incumbent?.slot === member.slot && constructionWork[member.pending?.goal]))
       || !inventory.some(item => item.classname === requires && item.health > 0)
-      || missingMaterials(cost, inventory).length) return null;
+      || missingMaterials(cost, available).length) return null;
     return { slot: member.slot, live: true, fighting: npc.fighting, bleeding: npc.bleeding,
       position: { x: npc.pos_x, z: npc.pos_z }, profile: member.personality.identity };
   }));
@@ -353,6 +422,19 @@ async function suspendActiveGoal(agent, npc, interruption) {
   console.log(JSON.stringify({ event: 'goal_state', slot: agent.slot, at: now, plan: agent.goalPlan }));
 }
 
+function decisionReceiptEligible(entry) {
+  if (!freshAlive(entry)) return false;
+  const { npc, command } = entry.snapshot;
+  return !npc.fighting && !npc.unconscious && !npc.in_vehicle && !npc.bleeding
+    && (command?.status === 'done' || command?.status === 'failed');
+}
+
+function dropObservedReceipt(agent) {
+  if (!agent.observedReceipt) return;
+  receiptWork.dropped += 1;
+  agent.observedReceipt = null;
+}
+
 async function act(agent) {
   const entry = await readSlot(agent.slot);
   let shared = constructionLedgers.get(agent.team);
@@ -395,13 +477,20 @@ async function act(agent) {
       entry && Date.now() - entry.written < 8000 ? entry.snapshot : null, Date.now());
     if (claims.length !== heldClaims.length) await saveClanReservations(agent.team, claims);
   }
+  const commandId = entry?.snapshot.command?.id;
+  const eligibleReceipt = decisionReceiptEligible(entry)
+    && !(delivery?.id === commandId && materialHandoffOpen(delivery, Date.now()));
+  if (!eligibleReceipt || agent.observedReceipt?.id !== commandId) dropObservedReceipt(agent);
+  if (eligibleReceipt && commandId && agent.pending?.id === commandId && !agent.observedReceipt) {
+    agent.observedReceipt = { id: commandId, at: performance.now() };
+  }
   if (!freshAlive(entry)) return;
   const { snapshot } = entry;
   const { npc, command, inventory, nearby } = snapshot;
   if (npc.bleeding) await suspendActiveGoal(agent, npc, 'Bleeding interrupted the expedition.');
   const nowAtSnapshot = Date.now();
   if (nowAtSnapshot < agent.nextDecision) {
-    const readyRags = command?.action === 'sgc_cut_spare_rags' && agent.pending?.id === command.id
+    const readyRags = command?.action === 'sgc_cut_spare_rags' && agent.pending?.id === commandId
       && command.status === 'done'
       && dressingPickup(npc, inventory, nearby, nowAtSnapshot, agent.survivalRetries, agent.failedLoot)?.classname === 'Rag';
     if (!readyRags) return;
@@ -414,11 +503,17 @@ async function act(agent) {
   if (command.status === 'running') return;
 
   const latest = await readSlot(agent.slot);
+  if (agent.observedReceipt && (!decisionReceiptEligible(latest)
+    || latest.snapshot.command.id !== commandId)) dropObservedReceipt(agent);
   if (!freshAlive(latest) || latest.snapshot.command.id !== command.id || latest.snapshot.npc.fighting) return;
 
   const receipt = terminalReceipt(agent.pending, command);
   const awaitingHandoff = delivery?.id === receipt?.id && materialHandoffOpen(delivery, Date.now());
   if (receipt && !awaitingHandoff) {
+    const receiptNpc = latest.snapshot.npc;
+    let expeditionOutcome;
+    const journalReceipt = receipt.status === 'failed' || !['patrol', 'check_position'].includes(receipt.goal);
+    const previousMemory = journalReceipt ? (await readStrategicMemory(strategicMemoryPath(agent.slot))) ?? {} : undefined;
     if (receipt.goal === 'deliver_clan_material' && receipt.status === 'done'
       && !constructionLedgers.get(agent.team)?.handoffs?.some(handoff => handoff.id === receipt.id)) {
       receipt.status = 'failed';
@@ -456,12 +551,16 @@ async function act(agent) {
     }
     traceDecision({ event: 'action_receipt', slot: agent.slot, at: Date.now(), action: command.action, ...receipt });
     if (receipt.goal === 'seek_base_material') {
-      recordExpeditionStep(agent.constructionSearch, agent.pending.searchKey, receipt.status, Date.now(), agent.personality.identity);
-      if (receipt.status === 'failed' && agent.goalPlan) agent.goalPlan.failures++;
+      receipt.action = command.action;
+      expeditionOutcome = recordExpeditionStep(agent.constructionSearch, agent.pending, receipt, receiptNpc,
+        Date.now(), agent.personality.identity);
+      if (expeditionOutcome && receipt.status === 'failed' && agent.goalPlan) agent.goalPlan.failures++;
     }
     if (receipt.status === 'failed' && agent.goalPlan
-      && ['approach_clan_site', 'approach_foundation', 'approach_floor', 'approach_timber_source', 'place_clan_hq',
-        'place_clan_foundation', 'finish_clan_floor'].includes(receipt.goal)) {
+      && ['approach_clan_site', 'approach_foundation', 'approach_floor', 'approach_wall', 'approach_wall_finish',
+        'approach_window', 'approach_window_finish',
+        'approach_timber_source', 'place_clan_hq', 'place_clan_foundation', 'finish_clan_floor',
+        'place_clan_wall', 'finish_clan_wall', 'place_clan_window', 'finish_clan_window', ...entryGoals].includes(receipt.goal)) {
       agent.goalPlan.failures++;
       agent.goalPlan.blockedStep = { goal: receipt.goal, x: agent.pending.site?.x, z: agent.pending.site?.z,
         until: Date.now() + (6 - agent.personality.identity.riskTolerance) * 30000, detail: receipt.detail };
@@ -472,11 +571,13 @@ async function act(agent) {
         agent.survivalRetries.set(agent.pending.survivalKey, Date.now() + 45000);
         if (agent.survivalRetries.size > 24) agent.survivalRetries.delete(agent.survivalRetries.keys().next().value);
       }
-      if (['patrol', 'search_building', 'seek_base_material', 'approach_clan_handoff'].includes(receipt.goal) && command.action === 'move_to') {
+      if ((['patrol', 'search_building', 'approach_clan_handoff'].includes(receipt.goal) || expeditionOutcome)
+        && command.action === 'move_to') {
         agent.waypointAvoidance = rememberWaypointFailure(agent.waypointAvoidance,
-          { x: npc.pos_x, z: npc.pos_z }, agent.pending.site, receipt.detail, agent.personality.identity, Date.now());
+          agent.pending.routeOrigin ?? { x: receiptNpc.pos_x, z: receiptNpc.pos_z },
+          agent.pending.site, receipt.detail, agent.personality.identity, Date.now());
       }
-      await rememberSupply(agent, receipt.goal, receipt.detail, npc, receipt);
+      await rememberSupply(agent, receipt.goal, receipt.detail, receiptNpc, receipt, null, previousMemory);
     }
     if (command.status === 'failed' && ['pickup', 'wear', 'sgc_pickup_firearm', 'sgc_pickup_ammunition', 'sgc_attach_weapon_item', 'sgc_unload_magazine'].includes(agent.pending.site?.action)) {
       agent.failedLoot ??= new Map();
@@ -506,36 +607,35 @@ async function act(agent) {
     if (agent.pending.goal === 'raid_bs_entry' && command.status === 'done') {
       agent.raidRetreat = agent.pending.site;
     }
-    if (receipt.status === 'failed' && ['approach_clan_site', 'place_clan_hq'].includes(receipt.goal)) {
+    if (receipt.status === 'failed' && ['approach_clan_site', 'place_clan_hq', 'approach_foundation', 'place_clan_foundation'].includes(receipt.goal)) {
       const project = constructionLedgers.get(agent.team);
-      if (project && !project.pendingPlacement) {
+      const firstFreeFrame = project?.freeBuild && !constructionProgress(project).frames.length;
+      if (project && !project.pendingPlacement && (firstFreeFrame || ['approach_clan_site', 'place_clan_hq'].includes(receipt.goal))) {
         const next = { ...project, siteAttempt: Math.min(24, (project.siteAttempt ?? 0) + 1) };
         await savePlannerJson(constructionPath(agent.team), next);
         constructionLedgers.set(agent.team, next);
       }
     }
-    if (receipt.status === 'done' && !['patrol', 'check_position'].includes(receipt.goal)) await rememberSupply(agent, receipt.goal, receipt.detail, npc, receipt);
+    if (receipt.status === 'done' && journalReceipt) {
+      await rememberSupply(agent, receipt.goal, receipt.detail, receiptNpc, receipt, null, previousMemory);
+    }
     agent.pending = null;
   }
 
   const skills = agent.personality.skills;
   const hasDressing = hasUsableDressing(inventory);
-  const dressing = !npc.bleeding && dressingPickup(npc, inventory, nearby, nowAtSnapshot, agent.survivalRetries, agent.failedLoot);
-  const stockRagRecipe = nativeSpareRags && !npc.bleeding && !dressing
-    && spareRagRecipe(npc, inventory, nowAtSnapshot, agent.survivalRetries);
   const lootRadius = 9 + skills.scavenging * 2;
-  const withinReach = nearby.filter(entity => entity.kind === 'item' && entity.distance <= lootRadius
-    && Date.now() >= (agent.failedLoot?.get(entity.classname) ?? 0)
-    && !inventory.some(carried => entity.classname === carried.classname));
-  const foodCount = inventory.filter(held => held.quantity > 0
-    && (held.food_safe || packagedFood.has(held.classname) || fruit.has(held.classname))).length;
-  const carryingDrink = inventory.some(held => held.quantity > 0 && (held.liquid_safe || portableDrink.has(held.classname)));
-  const item = foodCount < 2 ? withinReach.find(entity => packagedFood.has(entity.classname)) : undefined;
-  const emergencyFruit = foodCount === 0 && npc.energy < 2600
-    ? withinReach.find(entity => fruit.has(entity.classname)) : undefined;
-  const drink = !carryingDrink && npc.water < 3500 ? withinReach.find(entity => portableDrink.has(entity.classname)) : undefined;
-  const survival = survivalResponse({ npc, inventory, nearby, food: item ?? emergencyFruit, drink,
-    retryAfter: agent.survivalRetries, lootRetryAfter: agent.failedLoot, now: nowAtSnapshot, nativeSpareRags });
+  const lootNow = Date.now();
+  const dressing = !npc.bleeding && dressingPickup(npc, inventory, nearby, lootNow, agent.survivalRetries, agent.failedLoot);
+  const stockRagRecipe = nativeSpareRags && !npc.bleeding && !dressing
+    && spareRagRecipe(npc, inventory, lootNow, agent.survivalRetries);
+  const reachableLoot = nearby.filter(entity => entity.kind === 'item' && entity.distance <= lootRadius
+    && lootNow >= (agent.failedLoot?.get(entity.classname) ?? 0));
+  const withinReach = reachableLoot.filter(entity => !inventory.some(carried => entity.classname === carried.classname));
+  const { packaged: item, emergencyFruit, opener, drink } = provisionSupplies({ npc, inventory,
+    reachableLoot: reachableLoot.filter(entity => Math.abs(entity.y - npc.pos_y) <= 1.2) });
+  const survival = survivalResponse({ npc, inventory, nearby, food: item ?? emergencyFruit ?? opener, drink,
+    retryAfter: agent.survivalRetries, lootRetryAfter: agent.failedLoot, now: lootNow, nativeSpareRags });
   const campMaterial = withinReach.find(entity => buildingSupplies.has(entity.classname));
   const need = wantedSupply(inventory);
   const market = need && sellersFor(traders, need, agent.home)[0];
@@ -581,8 +681,10 @@ async function act(agent) {
   const foundationCount = progress.frames.length || crew?.foundationCount || 0;
   const floorCount = progress.floors.length || crew?.floorCount || 0;
   const blueprint = inventory.some(held => held.classname === 'BSBB_Blueprint' && held.health > 0);
-  const stage = crew && (!headquarters ? (blueprint ? 'headquarters' : 'blueprint')
-    : foundationCount < 4 ? 'frames' : floorCount < 4 ? 'floors' : null);
+  const stage = crew && settlementStage({ headquarters, frames: foundationCount, floors: floorCount,
+    wallFrames: progress.wallFrames.length, walls: progress.walls.length,
+    windowFrames: progress.windowFrames.length, windows: progress.windows.length }, blueprint, ledger?.freeBuild, ledger?.layout, progress);
+  const entryStep = starterBoxAdditionalStages[stage];
   if (agent.raidRetreat) {
     const target = agent.raidRetreat;
     const dx = npc.pos_x - target.x;
@@ -620,7 +722,8 @@ async function act(agent) {
         if (charge) actions.set('gather_raid_charge', { action: 'pickup', text: charge.classname });
       }
     }
-    const needsBlueprint = !crew || stage === 'blueprint' || stage === 'frames';
+    const needsBlueprint = !crew || ['blueprint', 'frames', 'wallFrames', 'windowFrames'].includes(stage)
+      || entryStep?.tool === 'BSBB_Blueprint';
     if (needsBlueprint && Date.now() >= (agent.nextBlueprintAt ?? 0)
       && !inventory.some(held => held.classname === 'BSBB_Blueprint' && held.health > 0)) {
       if (inventory.some(held => held.classname === 'Paper' && held.health > 0)) {
@@ -636,7 +739,7 @@ async function act(agent) {
       && !inventory.some(held => ['BSBB_Blueprint', 'Paper'].includes(held.classname) && held.health > 0)) {
       buildNeed = ['Paper'];
     }
-    if (contributing && !headquarters && headquartersCost.length
+    if (contributing && stage === 'headquarters' && headquartersCost.length
       && inventory.some(held => held.classname === 'BSBB_Blueprint' && held.health > 0)) {
       const missing = missingMaterials(headquartersCost, inventory);
       buildNeed = missing.map(material => material.ClassName);
@@ -658,36 +761,112 @@ async function act(agent) {
         }
       }
     }
-    if (headquarters && foundationCount < 4 && foundationCost.length
+    if (stage === 'frames' && foundationCost.length && !ledger?.layout?.foundationBlocked
       && inventory.some(held => held.classname === 'BSBB_Blueprint' && held.health > 0)) {
-      const missing = missingMaterials(foundationCost, inventory);
+      const site = settlementFoundationSite(headquarters, progress.frames, crew.home, ledger?.siteAttempt ?? 0, ledger?.layout);
+      const mode = foundationCount ? 'snap' : 'outdoor';
+      const position = { x: npc.pos_x, y: npc.pos_y, z: npc.pos_z };
+      const work = bsSiteWork(inventory, nearby, position, site, foundationCount, foundationCost, ledger?.freeBuild);
+      const missing = work.needed;
       buildNeed = missing.map(material => material.ClassName);
       const material = nearby.find(entity => entity.kind === 'item' && entity.distance <= lootRadius
         && missing.some(need => need.ClassName === entity.classname));
       if (material) actions.set('gather_foundation_material', { action: 'pickup', text: material.classname });
-      if (canPlace && !missing.length && Date.now() >= (agent.nextFoundationAt ?? 0)) {
-        const site = foundationSite(headquarters, foundationCount);
-        if (distance({ x: npc.pos_x, z: npc.pos_z }, site) <= 4) {
-          actions.set('place_clan_foundation', { action: 'sgc_place_bs_foundation', ...site, text: foundationCount ? 'snap' : 'outdoor' });
+      if (work.haul && canPlace) {
+        if (Date.now() >= (agent.nextFloorSupplyAt ?? 0)) {
+          if (work.near) actions.set('stage_foundation_supply', {
+            action: 'sgc_stage_bs_foundation_supply', ...site, text: work.haul.classname, target: mode,
+          });
+          else actions.set('approach_foundation_supply', work.approach);
+        }
+      } else if (site && canPlace && !missing.length && Date.now() >= (agent.nextFoundationAt ?? 0)) {
+        if (work.stock ? work.near : distance(position, site) <= 4) {
+          actions.set('place_clan_foundation', { action: 'sgc_place_bs_foundation', ...site, text: mode,
+            ...(work.stock && { target: 'clan_supply' }) });
+        } else if (work.stock) {
+          actions.set('approach_foundation_supply', work.approach);
         } else {
           actions.set('approach_foundation', { action: 'move_to', ...site, x: site.x + 2.5 });
         }
       }
     }
-    if (headquarters && foundationCount === 4 && floorCount < foundationCount && floorCost.length) {
-      const missing = missingMaterials(floorCost, inventory).map(material => material.ClassName);
+    if (stage === 'floors' && floorCost.length) {
+      const site = unfinishedFloor(ledger);
+      const position = { x: npc.pos_x, y: npc.pos_y, z: npc.pos_z };
+      const work = bsSiteWork(inventory, nearby, position, site, floorCount, floorCost, ledger?.freeBuild);
+      const missing = work.needed.map(material => material.ClassName);
       if (!inventory.some(held => held.classname === 'Hammer' && held.health > 0)) missing.push('Hammer');
       buildNeed = missing;
       const material = nearby.find(entity => entity.kind === 'item' && entity.distance <= lootRadius
         && missing.includes(entity.classname));
       if (material) actions.set('gather_floor_material', { action: 'pickup', text: material.classname });
-      if (canPlace && !missing.length && Date.now() >= (agent.nextFloorAt ?? 0)) {
-        const site = foundationSite(headquarters, floorCount);
-        if (distance({ x: npc.pos_x, z: npc.pos_z }, site) <= 3) {
-          actions.set('finish_clan_floor', { action: 'sgc_finish_bs_floor', ...site });
+      if (work.haul && canPlace) {
+        if (Date.now() >= (agent.nextFloorSupplyAt ?? 0)) {
+          if (work.near) actions.set('stage_floor_supply', {
+            action: 'sgc_stage_bs_floor_supply', x: site.x, y: 0, z: site.z, text: work.haul.classname,
+          });
+          else actions.set('approach_floor_supply', work.approach);
+        }
+      } else if (site && canPlace && !missing.length && Date.now() >= (agent.nextFloorAt ?? 0)) {
+        const floorSite = { x: site.x, y: 0, z: site.z };
+        if (work.near) {
+          actions.set('finish_clan_floor', { action: 'sgc_finish_bs_floor', ...floorSite, ...(work.stock && { target: 'clan_supply' }) });
+        } else if (work.stock) {
+          actions.set('approach_floor_supply', work.approach);
         } else {
-          const approach = { ...site, x: site.x + (floorCount % 2 ? 2.5 : -2.5) };
-          actions.set('approach_floor', { action: 'move_to', ...approach });
+          actions.set('approach_floor', work.approach);
+        }
+      }
+    }
+    if (entryStep || ['wallFrames', 'walls', 'windowFrames', 'windows'].includes(stage)) {
+      const wall = stage === 'wallFrames' || stage === 'walls';
+      const frameStage = stage === 'wallFrames' || stage === 'windowFrames';
+      const target = entryStep ? settlementAdditionalTarget(ledger?.layout, progress, stage)
+        : settlementWallTarget(ledger?.layout, progress, stage);
+      const host = target?.host;
+      const cost = settlementCosts[stage];
+      const pieceType = entryStep?.classname ?? { wallFrames: 'BSBB_WALL4_FR', walls: 'BSBB_WALL4_PLK',
+        windowFrames: 'BSBB_WALLWIN_FR', windows: 'BSBB_WALLWIN_PLK' }[stage];
+      const requiredTool = settlementTools[stage];
+      if (host && cost.length && inventory.some(held => held.classname === requiredTool && held.health > 0)) {
+        const site = { x: host.x, y: host.nativePose?.y ?? 0, z: host.z };
+        const position = { x: npc.pos_x, y: npc.pos_y, z: npc.pos_z };
+        const edge = target.approachEdge ?? target.edge;
+        const approach = edge ? { x: edge.x + edge.outward.x * 0.8, y: 0, z: edge.z + edge.outward.z * 0.8 } : site;
+        const outside = !edge || (position.x - edge.x) * edge.outward.x + (position.z - edge.z) * edge.outward.z > 0.2;
+        const approachAction = { action: 'move_to', ...approach,
+          ...(target.edge && distance(position, approach) <= 20 && { text: 'sgc_floor_supply_approach' }) };
+        const supplyRadius = ledger?.freeBuild ? floorSupplyRadius : 0;
+        const work = planSiteSupply(cost, inventory, nearby, site, position, supplyRadius);
+        const missing = work.needed.map(material => material.ClassName);
+        buildNeed = missing;
+        const material = nearby.find(entity => entity.kind === 'item' && entity.distance <= lootRadius
+          && buildNeed.includes(entity.classname));
+        if (material) actions.set(wall || entryStep ? 'gather_wall_material' : 'gather_window_material',
+          { action: 'pickup', text: material.classname });
+        if (work.haul && supplyRadius > 0 && canPlace && Date.now() >= (agent.nextFloorSupplyAt ?? 0)) {
+          if (outside && distance(position, site) <= 3) {
+            actions.set('stage_wall_supply', { action: 'sgc_stage_bs_wall_supply', ...site,
+              text: work.haul.classname, target: pieceType });
+          } else {
+            actions.set('approach_wall_supply', approachAction);
+          }
+        }
+        if (canPlace && !missing.length && (!supplyRadius || !work.haul)) {
+          const placeGoal = entryStep?.goal ?? (frameStage ? (wall ? 'place_clan_wall' : 'place_clan_window')
+            : (wall ? 'finish_clan_wall' : 'finish_clan_window'));
+          const approachGoal = entryStep?.approach ?? (frameStage ? (wall ? 'approach_wall' : 'approach_window')
+            : (wall ? 'approach_wall_finish' : 'approach_window_finish'));
+          const action = frameStage ? (wall ? 'sgc_place_bs_wall' : 'sgc_place_bs_window')
+            : (wall ? 'sgc_finish_bs_wall' : 'sgc_finish_bs_window');
+          if (outside && distance(position, site) <= 4 && Date.now() >= (agent.nextWallAt ?? 0)) {
+            actions.set(placeGoal, { action: target.action ?? action, ...site, text: target.receiver,
+              receiver: target.receiver, male: target.male,
+              ...(target.edge && settlementAttachmentFields(target)),
+              ...(ledger?.freeBuild && floorSupplyRadius > 0 && { target: 'clan_supply' }) });
+          } else {
+            actions.set(approachGoal, approachAction);
+          }
         }
       }
     }
@@ -700,30 +879,35 @@ async function act(agent) {
       }, Date.now());
       if (route) actions.set(route.receiptOutput ? 'unpack_resource_box' : 'gather_resource_box', route);
     }
-    if (contributing && buildNeed.includes('WoodenPlank')) {
-      const looseResource = nearby.some(item => item.kind === 'item' && item.classname === 'WoodenPlank'
-        && item.distance <= lootRadius && Math.abs(item.y - npc.pos_y) <= 1.2) ? 'WoodenPlank' : null;
+    const wantedTimber = ['WoodenLog', 'WoodenPlank'].find(resource => buildNeed.includes(resource));
+    const timberCapabilities = ledger?.freeBuild && !resourceCapabilities.includes('nativeTreeHarvest')
+      ? [...resourceCapabilities, 'nativeTreeHarvest'] : resourceCapabilities;
+    const treeTools = ['WoodAxe', 'FirefighterAxe', 'Hatchet'];
+    const hasTool = classes => inventory.some(item => classes.includes(item.classname) && item.health > 0);
+    if (contributing && wantedTimber) {
+      const looseResource = nearby.some(item => item.kind === 'item' && item.classname === wantedTimber
+        && item.distance <= lootRadius && Math.abs(item.y - npc.pos_y) <= 1.2) ? wantedTimber : null;
       const pile = resourceCapabilities.includes('nativePlankPile') && nearby.find(item =>
         item.kind === 'item' && item.classname === 'PileOfWoodenPlanks' && item.resource_quantity >= 6
         && item.distance <= 18 && Math.abs(item.y - npc.pos_y) <= 1.2);
-      const tree = resourceCapabilities.includes('nativeTreeHarvest') && nearby.find(item =>
+      const tree = timberCapabilities.includes('nativeTreeHarvest') && nearby.find(item =>
         item.kind === 'log_tree' && item.resource_quantity > 0 && item.distance <= 18
         && Math.abs(item.y - npc.pos_y) <= 1.2);
       const sources = { reachablePlankPile: pile, reachableLogTree: tree };
       const observed = [];
       if (pile?.distance <= 2.0) observed.push('reachablePlankPile');
       if (tree?.distance <= 1.3) observed.push('reachableLogTree');
-      const route = chooseLocalRecipeStep('WoodenPlank', nearby, inventory, { y: npc.pos_y }, agent.failedLoot, {
+      const route = chooseLocalRecipeStep(wantedTimber, nearby, inventory, { y: npc.pos_y }, agent.failedLoot, {
         slot: agent.slot, onFoot: true, fighting: npc.fighting, bleeding: npc.bleeding,
-        capabilities: resourceCapabilities, recipeCooldowns: agent.recipeRetryAt, looseResource,
+        capabilities: timberCapabilities, recipeCooldowns: agent.recipeRetryAt, looseResource,
         observed, sources,
       }, Date.now());
       if (route) actions.set(route.action === 'pickup' ? 'gather_recipe_input' : 'produce_build_material', route);
-      const hasTool = classes => inventory.some(item => classes.includes(item.classname) && item.health > 0);
-      const needsLog = !inventory.some(item => item.classname === 'WoodenLog' && item.quantity >= 1 && item.health > 0);
+      const needsLog = wantedTimber === 'WoodenLog'
+        || !inventory.some(item => item.classname === 'WoodenLog' && item.quantity >= 1 && item.health > 0);
       let source;
-      if (pile && pile.distance > 2.0 && hasTool(['Hacksaw', 'HandSaw'])) source = pile;
-      if (!source && tree && tree.distance > 1.3 && needsLog && hasTool(['WoodAxe', 'FirefighterAxe', 'Hatchet'])) source = tree;
+      if (wantedTimber === 'WoodenPlank' && pile && pile.distance > 2.0 && hasTool(['Hacksaw', 'HandSaw'])) source = pile;
+      if (!source && tree && tree.distance > 1.3 && needsLog && hasTool(treeTools)) source = tree;
       if (!route && !looseResource && source && !npc.bleeding && Date.now() >= (agent.nextTimberApproachAt ?? 0)) {
         const horizontal = Math.hypot(npc.pos_x - source.x, npc.pos_z - source.z);
         if (horizontal > 0.75) {
@@ -755,12 +939,16 @@ async function act(agent) {
       if (peer) actions.set('greet_survivor', { action: 'sgc_social_greet', target: roster.find(other => other.name === peer.name).slot });
     }
     const origin = { x: npc.pos_x, z: npc.pos_z };
-    const searchNeed = survival ? [] : expeditionResources(buildNeed, nominalLoot, resourceCapabilities, inventory);
+    const timberToolNeeds = contributing && wantedTimber && timberCapabilities.includes('nativeTreeHarvest') && !hasTool(treeTools)
+      ? treeTools.filter(tool => nominalLoot.get(tool) > 0) : [];
+    const searchNeed = survival ? [] : expeditionResources([...buildNeed, ...timberToolNeeds], nominalLoot, timberCapabilities, inventory);
     if (searchNeed.length && Date.now() >= (agent.nextConstructionSearchAt ?? 0)
       && !(agent.goalPlan?.status === 'abandoned' && Date.now() < agent.goalPlan.retryAfter)) {
       agent.constructionSearch = materialExpedition(agent.constructionSearch, searchNeed);
+      const now = Date.now();
+      const sharedWarnings = shareExpeditionRoutes ? sharedExpeditionRouteWarnings(roster, agent.team, now) : undefined;
       const step = nextExpeditionStep(agent.constructionSearch, origin, explorationSites, lootBuildings,
-        Date.now(), agent.waypointAvoidance, learnExpeditionRoutes ? agent.expeditionRoutes : undefined);
+        now, agent.waypointAvoidance, learnExpeditionRoutes ? agent.expeditionRoutes : undefined, sharedWarnings);
       if (step) actions.set('seek_base_material', { action: 'move_to', ...step });
     }
     const hour = Number(snapshot.world?.time?.split(':')[0]);
@@ -788,8 +976,13 @@ async function act(agent) {
     if (destination) actions.set('patrol', { action: 'move_to', ...routeLeg(origin, destination, range) });
   }
   const buildGoals = ['draw_blueprint', 'gather_blueprint_paper', 'place_clan_hq', 'approach_clan_site',
-    'place_clan_foundation', 'approach_foundation', 'finish_clan_floor', 'approach_floor',
-    'gather_clan_hq_material', 'gather_foundation_material', 'gather_floor_material',
+    'place_clan_foundation', 'approach_foundation', 'stage_foundation_supply', 'approach_foundation_supply',
+    'finish_clan_floor', 'approach_floor', 'stage_floor_supply', 'approach_floor_supply',
+    'place_clan_wall', 'approach_wall', 'finish_clan_wall', 'approach_wall_finish', 'stage_wall_supply', 'approach_wall_supply',
+    ...entryGoals,
+    'place_clan_window', 'approach_window', 'finish_clan_window', 'approach_window_finish',
+    'gather_clan_hq_material', 'gather_foundation_material', 'gather_floor_material', 'gather_wall_material',
+    'gather_window_material',
     'deliver_clan_material', 'approach_clan_handoff', 'unpack_resource_box', 'gather_resource_box',
     'produce_build_material', 'gather_recipe_input', 'approach_timber_source', 'seek_base_material'];
   const urgent = survivalGoal(survival, actions);
@@ -806,9 +999,11 @@ async function act(agent) {
   });
   const oldGoalState = JSON.stringify(agent.goalPlan ?? null);
   if (crew) {
-    const supported = Boolean(headquartersCost.length && foundationCost.length && floorCost.length);
+    const supported = Boolean((ledger?.freeBuild || headquartersCost.length) && foundationCost.length && floorCost.length
+      && (!stage || stage === 'enclosure' || settlementCosts[stage]?.length));
     agent.goalPlan = updateGoalPlan(agent.goalPlan, { projectId: agent.team + ':settlement', stage,
-      missing: buildNeed, supported, interruption: interruption ? 'Survival took priority: ' + interruption : null },
+      missing: buildNeed, supported, interruption: interruption ? 'Survival took priority: ' + interruption
+        : stage === 'enclosure' ? 'Remaining enclosure work awaits verified construction steps.' : null },
     agent.personality.identity, Date.now());
     if (agent.goalPlan?.status === 'abandoned') {
       for (const buildGoal of buildGoals) actions.delete(buildGoal);
@@ -886,6 +1081,8 @@ async function act(agent) {
   }
 
   const current = await readSlot(agent.slot);
+  if (agent.observedReceipt && (!decisionReceiptEligible(current)
+    || current.snapshot.command.id !== commandId)) dropObservedReceipt(agent);
   if (!freshAlive(current) || current.snapshot.npc.fighting || current.snapshot.command.status === 'running'
     || current.snapshot.command.id !== command.id) return;
   const currentNpc = current.snapshot.npc;
@@ -938,6 +1135,9 @@ async function act(agent) {
   }
   const pending = { id: pickupId, goal, site: action, searchKey, building: agent.candidateBuilding,
     survivalKey: dressingRecipe ? dressingRecipe.key : goal === survival?.goal ? survival.key : undefined };
+  if (goal === 'seek_base_material') {
+    pending.routeOrigin = { x: currentNpc.pos_x, z: currentNpc.pos_z };
+  }
   if (receiptOutput) {
     const { npc: actor, inventory: owned } = current.snapshot;
     const stillNeeded = acquiredResource === 'Nail'
@@ -965,7 +1165,7 @@ async function act(agent) {
   const isDeliveryApproach = goal === 'approach_clan_handoff';
   const dispatchLedger = constructionLedgers.get(agent.team);
   if (kind) {
-    const expectedMaterials = kind !== 'floor' && resourceCapabilities.includes('nativeConstructionCostEvidence')
+    const expectedMaterials = dispatchLedger?.freeBuild || (kind !== 'floor' && resourceCapabilities.includes('nativeConstructionCostEvidence'))
       ? constructionWork[goal].cost : undefined;
     const next = reserveConstructionStep(dispatchLedger, {
       id: pickupId, slot: agent.slot, goal, step: { ...action, kind }, at: Date.now(), expectedMaterials,
@@ -997,6 +1197,15 @@ async function act(agent) {
     }
     throw error;
   }
+  if (agent.observedReceipt) {
+    const latency = performance.now() - agent.observedReceipt.at;
+    const bucket = receiptLatencyBoundsMs.findIndex(upperBound => latency <= upperBound);
+    receiptWork.buckets[bucket < 0 ? receiptLatencyBoundsMs.length : bucket] += 1;
+    receiptWork.count += 1;
+    receiptWork.totalMs += latency;
+    receiptWork.maxMs = Math.max(receiptWork.maxMs, latency);
+    agent.observedReceipt = null;
+  }
   agent.pending = pending;
   if (isDeliveryApproach) agent.nextHandoffApproachAt = Date.now() + 120000;
   if (committedBuilder && buildGoals.includes(goal)) {
@@ -1012,6 +1221,13 @@ async function act(agent) {
   if (goal === 'place_clan_hq') agent.nextHeadquartersAt = Date.now() + 60000;
   if (goal === 'place_clan_foundation') agent.nextFoundationAt = Date.now() + 60000;
   if (goal === 'finish_clan_floor') agent.nextFloorAt = Date.now() + 60000;
+  if (['place_clan_wall', 'finish_clan_wall', 'place_clan_window', 'finish_clan_window'].includes(goal) || entryStep?.goal === goal) {
+    agent.nextWallAt = Date.now() + 60000;
+  }
+  if (['stage_floor_supply', 'approach_floor_supply', 'stage_foundation_supply', 'approach_foundation_supply',
+    'stage_wall_supply', 'approach_wall_supply'].includes(goal)) {
+    agent.nextFloorSupplyAt = Date.now() + 8000;
+  }
   if (goal === 'raid_bs_entry') agent.nextRaidAt = Date.now() + (8 - skills.combat) * 45000;
   if (goal === 'greet_survivor') agent.nextConversationAt = Date.now() + 120000;
   if (goal === 'reload_weapon') agent.nextReloadAt = Date.now() + 60000;
@@ -1054,19 +1270,61 @@ function savePath(slot) {
   return resolve(server, 'mpmissions/empty.deerisle/storage_1/expansion/ai/SGC_' + slot, 'group.bin');
 }
 
+async function persistentPathExists(path) {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function restoreAttemptMarked(slot) {
+  return persistentPathExists(resolve(bridge, 'sgc-restore-attempted_' + slot + '.txt'));
+}
+
+async function restoreSavedAnchor(agent, entry, epoch) {
+  const state = rosterSnapshotState(entry, epoch);
+  if (state === 'current' && entry.snapshot.npc.spawned && freshAlive(entry)) return 'admitted';
+  const hold = rosterRecoveryHold(entry, state);
+  if (hold === 'recorded_death_review') {
+    if (await replaceRecordedDeath(agent, entry, epoch)) return 'admitted';
+  }
+  if (hold) return hold;
+  if (await restoreAttemptMarked(agent.slot)) return 'restore_review_required';
+  const archive = await stat(savePath(agent.slot)).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!archive) return await persistentPathExists(dirname(savePath(agent.slot))) ? 'archive_unusable' : 'archive_missing';
+  if (!archive.isFile() || archive.size <= 0) return 'archive_unusable';
+  const id = await issue(agent.slot, { action: 'sgc_restore_survivor' });
+  await waitForSpawn(agent, id, epoch);
+  return 'admitted';
+}
+
 function rosterCommand(agent, action, position = agent.home) {
   const { x, y, z } = position;
   return { action, x, y, z, text: agent.name, faction: agent.faction ?? 'civilian', target: agent.team ?? 'camp', count: agent.personality?.skills.combat ?? 0 };
 }
 
-async function spawnFromExpansion(agent) {
+async function spawnFromExpansion(agent, serverEpoch, replacing = false) {
   for (let attempt = 0; attempt < Math.min(4, spawnPoints.length); attempt += 1) {
+    const entry = await readSlot(agent.slot);
+    const state = rosterSnapshotState(entry, serverEpoch);
+    const lifecycle = state === 'current' ? observedSurvivorLifecycle(entry.snapshot.npc, true) : null;
+    const eligible = replacing ? lifecycle === 'engine_reported_dead' : state === 'missing'
+      || (lifecycle === 'unspawned' && !rosterRecoveryHold(entry, state));
+    if (!eligible) return false;
+    if (!replacing && (await persistentPathExists(dirname(savePath(agent.slot)))
+      || await restoreAttemptMarked(agent.slot))) return false;
     const point = nextSpawnPoint();
     const id = await issue(agent.slot, rosterCommand(agent, 'spawn', point));
     try {
-      await waitForSpawn(agent, id);
+      await waitForSpawn(agent, id, serverEpoch);
       console.log(JSON.stringify({ event: 'expansion_spawn', slot: agent.slot, location: point.location, x: point.x, z: point.z }));
-      return;
+      return true;
     } catch (error) {
       if (!/No clear supported spawn within 24 m/.test(error.message)) throw error;
     }
@@ -1074,31 +1332,53 @@ async function spawnFromExpansion(agent) {
   throw new Error('No clear configured Expansion spawn for ' + agent.slot);
 }
 
-async function respawnIfDead(agent) {
+async function respawnIfDead(agent, serverEpoch) {
   const entry = await readSlot(agent.slot);
-  if (!entry) return;
-  const absentSinceRestart = anchors.includes(agent.slot) && Date.now() - entry.written > 180000;
-  if (Date.now() - entry.written > 8000 && !absentSinceRestart) return;
-  if (entry.snapshot.npc.alive) {
+  const now = Date.now();
+  if (!currentSurvivorDeath(entry, serverEpoch, now)) {
     deaths.delete(agent.slot);
     return;
   }
-  if (!entry.snapshot.npc.spawned) return;
-  const now = Date.now();
-  if (!deaths.has(agent.slot) && !absentSinceRestart) {
-    deaths.set(agent.slot, Math.min(now, entry.written));
-    return;
-  }
-  if ((deaths.has(agent.slot) && now - deaths.get(agent.slot) < 180000)
-    || await stat(savePath(agent.slot)).catch(() => null)) return;
   deaths.set(agent.slot, now);
-  await spawnFromExpansion(agent);
-  console.log(JSON.stringify({ event: 'respawn', slot: agent.slot }));
+  if (await spawnFromExpansion(agent, serverEpoch, true)) console.log(JSON.stringify({ event: 'respawn', slot: agent.slot }));
 }
 
-async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction = null) {
-  const file = resolve(bridge, 'sgc_world_memory_' + agent.slot + '.json');
-  const previous = await readFile(file, 'utf8').then(JSON.parse).catch(() => ({}));
+async function replaceRecordedDeath(agent, entry, serverEpoch) {
+  const npc = entry?.snapshot?.npc;
+  if (!npc || !npc.spawned || (npc.alive !== false && npc.alive !== 0) || npc.health !== 0) return false;
+  const point = nextSpawnPoint();
+  const id = await issue(agent.slot, rosterCommand(agent, 'spawn', point));
+  await waitForSpawn(agent, id, serverEpoch);
+  console.log(JSON.stringify({ event: 'replacement_respawn', slot: agent.slot, location: point.location, x: point.x, z: point.z }));
+  return true;
+}
+
+function strategicMemoryPath(slot) {
+  return resolve(bridge, 'sgc_world_memory_' + slot + '.json');
+}
+
+async function readStrategicMemory(file) {
+  const started = performance.now();
+  memoryWork.reads += 1;
+  try {
+    const memory = JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
+    if (!memory || typeof memory !== 'object' || Array.isArray(memory)) {
+      throw new SyntaxError('Expected a strategic memory object.');
+    }
+    return memory;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    memoryWork.readFailures += 1;
+    throw error;
+  } finally {
+    memoryWork.readWallMs += performance.now() - started;
+  }
+}
+
+async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction = null, previousMemory) {
+  const file = strategicMemoryPath(agent.slot);
+  const previous = previousMemory ?? (await readStrategicMemory(file)) ?? {};
+  pendingAction = pendingAction ?? previous.pendingAction;
   const history = Array.isArray(previous.recent) ? previous.recent : [];
   const event = receipt && { id: receipt.id, status: receipt.status, goal, detail, x: npc.pos_x, z: npc.pos_z, at: Date.now() };
   const expeditionRoutes = learnExpeditionRoutes && receipt
@@ -1106,7 +1386,7 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
     : previous.expeditionRoutes;
   let experientialMemory = normalizeExperientialMemory(previous.experientialMemory);
   if (receipt) {
-    const domain = goal.includes('survival') || ['drink_well', 'gather_survival_supply'].includes(goal)
+    const domain = goal.includes('survival') || goal.includes('dressing') || ['drink_well', 'gather_survival_supply'].includes(goal)
       ? 'survival'
       : goal.includes('resource') || ['pickup', 'search_building', 'seek_base_material', 'collect_recipe_output', 'unpack_resource_box'].includes(goal)
         ? 'resource'
@@ -1117,30 +1397,37 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
             : 'navigation';
     const action = receipt.action ?? pendingAction?.site?.action ?? 'move_to';
     experientialMemory = recordExperience(experientialMemory, {
-      receiptId: receipt.id, domain, key: goal, action, outcome: receipt.status,
+      receiptId: receipt.id,
+      domain,
+      key: goal,
+      action,
+      outcome: receipt.status,
       context: { team: agent.team, slot: agent.slot },
     }, event.at);
     if (receipt.status === 'done') {
-      experientialMemory = discoverSkill(experientialMemory, ['move_to', action], {
-        receiptId: receipt.id, outcome: 'done',
+      const sequence = ['move_to', action];
+      experientialMemory = discoverSkill(experientialMemory, sequence, {
+        receiptId: receipt.id,
+        outcome: 'done',
       }, event.at);
     }
-  }
-  if (receipt?.status === 'done') {
-    agent.lastFind = event;
-    rememberTeamFind(agent, event);
   }
   await savePlannerJson(file, {
     recent: event ? [...history.filter(entry => entry.id !== event.id).slice(-19), event] : history.slice(-20),
     headquarters: agent.headquarters, pendingAction, goalPlan: agent.goalPlan,
     foundationCount: agent.foundationCount, floorCount: agent.floorCount, constructionSearch: agent.constructionSearch,
-    experientialMemory,
     expeditionRoutes,
+    experientialMemory,
     waypointAvoidance: agent.waypointAvoidance?.filter(point => point.until > Date.now()),
     nextResourceBoxAt: agent.nextResourceBoxAt,
     nextGroundRecipeAt: agent.nextGroundRecipeAt,
     nextPileApproachAt: agent.nextPileApproachAt,
-  });
+  }, true);
+  if (learnExpeditionRoutes) agent.expeditionRoutes = expeditionRoutes;
+  if (receipt?.status === 'done') {
+    agent.lastFind = event;
+    rememberTeamFind(agent, event);
+  }
 }
 
 async function status(active) {
@@ -1176,9 +1463,11 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
       return { version: null };
     });
     if (!ledger || (ledger.version === 1 && Array.isArray(ledger.completed))) {
+      const savedLayout = ledger?.layout?.version === 1 && Array.isArray(ledger.layout.nodes) ? ledger.layout : null;
+      const enclosure = savedLayout?.enclosure && starterBoxEnclosure(savedLayout);
       const project = { version: 1, projectId: team + ':settlement',
-        members: roster.filter(agent => agent.team === team).map(agent => agent.slot), completed: ledger?.completed ?? [], freeBuild: ledger?.freeBuild === true,
-        ...(ledger?.layout?.version === 1 && Array.isArray(ledger.layout.nodes) && { layout: ledger.layout }),
+        members: roster.filter(agent => agent.team === team).map(agent => agent.slot), completed: ledger?.completed ?? [], freeBuild: bsFreeBuild,
+        ...(savedLayout && { layout: enclosure ? { ...savedLayout, enclosure } : savedLayout }),
         pendingPlacement: ledger?.pendingPlacement ?? null, siteAttempt: ledger?.siteAttempt ?? 0,
         pendingHandoff: ledger?.pendingHandoff ?? null, handoffApproach: ledger?.handoffApproach ?? null,
         handoffs: ledger?.handoffs ?? [],
@@ -1196,15 +1485,21 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
     const cohort = roster.slice(i, i + 5);
     let admissionWork = false;
     const results = await Promise.allSettled(cohort.map(async agent => {
-      const memory = await readFile(resolve(bridge, 'sgc_world_memory_' + agent.slot + '.json'), 'utf8').then(JSON.parse).catch(() => null);
+      let memory;
+      try {
+        memory = await readStrategicMemory(strategicMemoryPath(agent.slot));
+      } catch {
+        outcomes.set(agent.slot, 'strategic_memory_unreadable');
+        return null;
+      }
       agent.lastFind = memory?.recent?.findLast(entry => entry.status !== 'failed');
       agent.headquarters = memory?.headquarters;
       agent.foundationCount = memory?.foundationCount;
       if (agent.campBuilder) clanWork.set(agent.team, agent);
       agent.floorCount = memory?.floorCount;
       agent.constructionSearch = memory?.constructionSearch;
-      agent.experientialMemory = normalizeExperientialMemory(memory?.experientialMemory);
       if (learnExpeditionRoutes) agent.expeditionRoutes = memory?.expeditionRoutes;
+      agent.experientialMemory = normalizeExperientialMemory(memory?.experientialMemory);
       agent.waypointAvoidance = Array.isArray(memory?.waypointAvoidance) ? memory.waypointAvoidance : [];
       agent.goalPlan = memory?.goalPlan;
       agent.nextResourceBoxAt = memory?.nextResourceBoxAt;
@@ -1215,6 +1510,16 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
       const slotState = rosterSnapshotState(live, serverEpoch);
       const hold = rosterRecoveryHold(live, slotState);
       if (hold) {
+        if (hold === 'recorded_death_review') {
+          try {
+            if (await replaceRecordedDeath(agent, live, serverEpoch)) {
+              outcomes.set(agent.slot, 'admitted');
+              return agent;
+            }
+          } catch (error) {
+            console.error(agent.slot + ' replacement respawn: ' + error.message);
+          }
+        }
         outcomes.set(agent.slot, hold);
         return null;
       }
@@ -1250,20 +1555,28 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
         await waitForSpawn(agent, id, serverEpoch);
         return agent;
       }
+      if (await restoreAttemptMarked(agent.slot)) {
+        outcomes.set(agent.slot, 'restore_review_required');
+        return null;
+      }
       const existing = await stat(savePath(agent.slot)).catch(error => {
         if (error.code === 'ENOENT') return null;
         throw error;
       });
-      const preserveSurvivor = Boolean(existing || (memory && !live?.snapshot.npc.spawned));
+      const partialArchive = !existing && await persistentPathExists(dirname(savePath(agent.slot)));
+      const preserveSurvivor = Boolean(existing || partialArchive || (memory && !live?.snapshot.npc.spawned));
       const usableArchive = existing?.isFile() && existing.size > 0;
       const action = rosterStartAction(slotState, Boolean(usableArchive), preserveSurvivor);
       if (!action) {
-        outcomes.set(agent.slot, existing ? 'archive_unusable' : 'archive_missing_for_saved_slot');
+        outcomes.set(agent.slot, existing || partialArchive ? 'archive_unusable' : 'archive_missing_for_saved_slot');
         return null;
       }
       admissionWork = true;
       if (action === 'spawn') {
-        await spawnFromExpansion(agent);
+        if (!await spawnFromExpansion(agent, serverEpoch)) {
+          outcomes.set(agent.slot, 'admission_state_changed');
+          return null;
+        }
       } else {
         // The restore mailbox also registers a slot that has no bridge in the current engine process.
         const id = await issue(agent.slot, rosterCommand(agent, action, nextSpawnPoint()));
@@ -1308,22 +1621,47 @@ if (!apply) {
   let nextRosterAttempt = 0;
   let active = [];
   let rosterRecovery;
+  let anchorRecovery;
+  let nextAnchorAttempt = 0;
+  const decisionAgents = [...expeditionAnchors, ...roster];
   for (let cycle = 0;; cycle += 1) {
     if (reasoner) void reasoner.refresh();
-    const anchor = (await Promise.all(anchors.map(readSlot))).find(entry => entry && Date.now() - entry.written < 8000);
+    const anchorStates = await Promise.all(anchors.map(readSlot));
+    const anchor = anchorStates.find(entry => entry && Date.now() - entry.written < 8000);
     if (!anchor || Date.now() - anchor.written >= 8000) {
+      for (const agent of decisionAgents) dropObservedReceipt(agent);
       await delay(5000);
       continue;
     }
     const epoch = anchor.written - anchor.snapshot.uptime * 1000;
     const restarted = serverEpoch === undefined || epoch > serverEpoch + 30000;
+    if (restarted) {
+      anchorRecovery = undefined;
+      nextAnchorAttempt = 0;
+      deaths.clear();
+    }
+    const anchorRestoreSupported = [true, 1].includes(anchor.snapshot.sgc_native_anchor_restore);
+    if (anchorRestoreSupported && Date.now() >= nextAnchorAttempt) {
+      const results = await Promise.allSettled(respawnAnchors.map((agent, index) => restoreSavedAnchor(agent, anchorStates[index], epoch)));
+      anchorRecovery = Object.fromEntries(results.map((result, index) => {
+        const slot = anchors[index];
+        if (result.status === 'fulfilled') return [slot, result.value];
+        const outcome = result.reason.code === 'EEXIST' ? 'mailbox_busy' : 'attempt_failed';
+        if (outcome === 'attempt_failed') console.error(slot + ' anchor recovery: ' + result.reason.message);
+        return [slot, outcome];
+      }));
+      nextAnchorAttempt = Date.now() + 30000;
+    }
     if (restarted || (active.length < roster.length && Date.now() >= nextRosterAttempt)) {
       if (restarted) {
         serverEpoch = epoch;
-        for (const agent of [...expeditionAnchors, ...roster]) agent.modelConsultation = null;
+        for (const agent of decisionAgents) {
+          agent.modelConsultation = null;
+          dropObservedReceipt(agent);
+        }
       }
       for (const survivor of expeditionAnchors) {
-        try { await respawnIfDead(survivor); } catch (error) { console.error(survivor.slot + ': ' + error.message); }
+        try { await respawnIfDead(survivor, serverEpoch); } catch (error) { console.error(survivor.slot + ': ' + error.message); }
       }
       try {
         ({ active, recovery: rosterRecovery } = await bringOnline(serverEpoch, restarted ? [] : active));
@@ -1340,7 +1678,7 @@ if (!apply) {
     }
     if (cycle % 3 === 0) await status(active);
     for (const agent of [...respawnAnchors, ...active]) {
-      try { await respawnIfDead(agent); } catch (error) { console.error(agent.slot + " respawn: " + error.message); }
+      try { await respawnIfDead(agent, serverEpoch); } catch (error) { console.error(agent.slot + " respawn: " + error.message); }
     }
     for (const agent of [...expeditionAnchors, ...active]) {
       try { await act(agent); } catch (error) { console.error(agent.slot + ': ' + error.message); }
@@ -1354,6 +1692,12 @@ if (!apply) {
       const metrics = summarizePlannerWindow(telemetryEvents, [...anchors, ...roster.map(agent => agent.slot)],
         telemetryStarted, now, reasoner?.snapshot());
       if (rosterRecovery) metrics.rosterRecovery = rosterRecovery;
+      if (anchorRecovery) metrics.anchorRecovery = anchorRecovery;
+      metrics.workload = {
+        pid: process.pid, startedAt: performance.timeOrigin, elapsedMs: performance.now(),
+        snapshots: snapshotWork, strategicMemory: memoryWork,
+        receiptToDispatch: { ...receiptWork, pending: decisionAgents.filter(agent => agent.observedReceipt).length },
+      };
       await savePlannerJson(resolve(bridge, 'sgc_planner_metrics.json'), metrics).catch(error => console.error('Metrics: ' + error.message));
     }
     await delay(5000);
