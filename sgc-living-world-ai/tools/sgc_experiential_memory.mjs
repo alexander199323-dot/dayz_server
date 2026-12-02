@@ -132,7 +132,6 @@ export function discoverSkill(memory, sequence, episode, now = Date.now()) {
   if (!Array.isArray(sequence) || sequence.length < 2 || sequence.length > 6
     || !sequence.every(action => allowedActions.has(action))
     || !episode?.receiptId || episode.outcome !== 'done') return current;
-  if (current.episodes.some(record => record.receiptId === episode.receiptId)) return current;
 
   const key = sequence.join('>');
   const skills = current.skills.slice();

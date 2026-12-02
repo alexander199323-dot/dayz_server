@@ -48,6 +48,9 @@ test('learning changes candidate ranking and remains separate from learning-disa
 
 test('only allowlisted native action sequences are retained as reusable skills', () => {
   let memory = emptyExperientialMemory();
+  memory = recordExperience(memory, {
+    receiptId: 'skill-1', domain: 'resource', key: 'Nail', action: 'move_to', outcome: 'done',
+  }, 1000);
   memory = discoverSkill(memory, ['move_to', 'pickup'], {
     receiptId: 'skill-1', outcome: 'done',
   }, 1000);
