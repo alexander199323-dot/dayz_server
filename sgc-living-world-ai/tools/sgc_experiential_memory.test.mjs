@@ -9,6 +9,8 @@ import {
   discoverSkill,
   developedProfile,
   relationshipUtility,
+  transferSkill,
+  acceptTransferredSkill,
 } from './sgc_experiential_memory.mjs';
 
 test('experiential episodes are receipt-deduplicated and consolidated into bounded facts', () => {
@@ -136,4 +138,22 @@ test('social experience remains isolated to a stable partner slot', () => {
   }, 2000);
   assert.ok(relationshipUtility(memory, 'sgcworld02') > 0);
   assert.equal(relationshipUtility(memory, 'sgcworld03'), 0);
+});
+
+test('skill transfer carries source provenance and leaves an unexposed recipient unchanged', () => {
+  let source = emptyExperientialMemory();
+  source = discoverSkill(source, ['move_to', 'pickup'], {
+    receiptId: 'skill-success-1', outcome: 'done',
+  }, 1000);
+  source = discoverSkill(source, ['move_to', 'pickup'], {
+    receiptId: 'skill-success-2', outcome: 'done',
+  }, 2000);
+  const transfer = transferSkill(source, 'sgcworld01', 'sgcworld02',
+    'move_to>pickup', 'transfer-1', 3000);
+  assert.ok(transfer);
+  const recipient = acceptTransferredSkill(emptyExperientialMemory(), transfer);
+  const control = emptyExperientialMemory();
+  assert.equal(recipient.skills[0].provenance.sourceSlot, 'sgcworld01');
+  assert.equal(recipient.transfers[0].recipientSlot, 'sgcworld02');
+  assert.equal(control.skills.length, 0);
 });

@@ -15,14 +15,15 @@ const allowedActions = new Set([
 ]);
 
 export function emptyExperientialMemory() {
-  return { version: EXPERIENCE_SCHEMA, episodes: [], facts: {}, skills: [], relationships: {} };
+  return { version: EXPERIENCE_SCHEMA, episodes: [], facts: {}, skills: [], relationships: {}, transfers: [] };
 }
 
 function validMemory(memory) {
   return memory && memory.version === EXPERIENCE_SCHEMA
     && Array.isArray(memory.episodes) && memory.facts && typeof memory.facts === 'object'
     && Array.isArray(memory.skills)
-    && (!memory.relationships || typeof memory.relationships === 'object');
+    && (!memory.relationships || typeof memory.relationships === 'object')
+    && (!memory.transfers || Array.isArray(memory.transfers));
 }
 
 export function normalizeExperientialMemory(memory) {
@@ -50,6 +51,11 @@ export function normalizeExperientialMemory(memory) {
       .slice(-skillLimit),
     relationships: memory.relationships && typeof memory.relationships === 'object'
       ? memory.relationships : {},
+    transfers: Array.isArray(memory.transfers)
+      ? memory.transfers.filter(transfer => transfer && typeof transfer.receiptId === 'string'
+        && typeof transfer.sourceSlot === 'string' && typeof transfer.recipientSlot === 'string'
+        && typeof transfer.skillKey === 'string').slice(-16)
+      : [],
   };
 }
 
@@ -203,4 +209,44 @@ export function discoverSkill(memory, sequence, episode, now = Date.now()) {
   if (index >= 0) skills[index] = next;
   else skills.push(next);
   return { ...current, skills: skills.slice(-skillLimit) };
+}
+
+export function transferSkill(sourceMemory, sourceSlot, recipientSlot, skillKey, receiptId, now = Date.now()) {
+  const source = normalizeExperientialMemory(sourceMemory);
+  const skill = source.skills.find(candidate => candidate.key === skillKey);
+  if (!skill || skill.confidence < 1 / 3 || !sourceSlot || !recipientSlot
+    || source.transfers.some(transfer => transfer.receiptId === receiptId)) return null;
+  return {
+    receiptId,
+    sourceSlot,
+    recipientSlot,
+    skillKey,
+    sequence: [...skill.sequence],
+    confidence: skill.confidence,
+    at: now,
+  };
+}
+
+export function acceptTransferredSkill(recipientMemory, transfer) {
+  const recipient = normalizeExperientialMemory(recipientMemory);
+  if (!transfer?.receiptId || !transfer.skillKey || !Array.isArray(transfer.sequence)
+    || !transfer.sequence.every(action => allowedActions.has(action))
+    || recipient.transfers.some(record => record.receiptId === transfer.receiptId)) return recipient;
+  const skill = {
+    key: transfer.skillKey,
+    sequence: [...transfer.sequence],
+    successes: 0,
+    failures: 0,
+    utility: 0,
+    confidence: Math.min(1, transfer.confidence * 0.75),
+    receiptIds: [transfer.receiptId],
+    at: transfer.at,
+    provenance: {
+      sourceSlot: transfer.sourceSlot,
+      transferReceiptId: transfer.receiptId,
+    },
+  };
+  const skills = [...recipient.skills.filter(candidate => candidate.key !== transfer.skillKey), skill].slice(-skillLimit);
+  const transfers = [...recipient.transfers, transfer].slice(-16);
+  return { ...recipient, skills, transfers };
 }
