@@ -333,3 +333,37 @@ test('changes to supply needs carry forward location-specific access failures', 
   assert.deepEqual(next.checked.map(entry => entry.key), ['100:200']);
   assert.equal(next.failures['100:200'].count, 2);
 });
+
+test('bleeding can use a native spare-garment recipe when dressings are unavailable', () => {
+  const shirt = { classname: 'TShirt_Blue', health: 70, rag_source: true };
+  const knife = { classname: 'KitchenKnife', health: 50 };
+  const context = {
+    npc: { bleeding: true, pos_y: 10 },
+    inventory: [shirt, knife],
+    nearby: [],
+    now: 200,
+    nativeSpareRags: true,
+  };
+  const treatment = survivalResponse(context);
+  assert.deepEqual(treatment, {
+    need: 'bleeding', goal: 'craft_dressing', key: 'cut_rags:TShirt_Blue',
+    action: { action: 'sgc_cut_spare_rags', text: 'TShirt_Blue', target: 'KitchenKnife' },
+  });
+  assert.equal(survivalGoal(treatment, new Map([['place_clan_wall', {}]])), 'craft_dressing');
+  const rag = { kind: 'item', classname: 'Rag', y: 10, distance: 1 };
+  assert.equal(survivalResponse({ ...context, nearby: [rag] }).goal, 'find_dressing');
+  assert.deepEqual(survivalResponse({ ...context, inventory: [shirt, knife, { ...rag, health: 50, quantity: 1 }] }),
+    { need: 'bleeding', nativeBandaging: true });
+
+  for (const change of [
+    { nativeSpareRags: false },
+    { inventory: [shirt] },
+    { inventory: [{ ...shirt, rag_source: undefined }, knife] },
+    { inventory: [{ ...shirt, worn: true }, knife] },
+    { inventory: [shirt, { ...knife, health: 0 }] },
+    { npc: { ...context.npc, in_hands: 'Pitchfork' } },
+    { retryAfter: new Map([['cut_rags:TShirt_Blue', 201]]) },
+  ]) {
+    assert.deepEqual(survivalResponse({ ...context, ...change }), { need: 'bleeding' });
+  }
+});

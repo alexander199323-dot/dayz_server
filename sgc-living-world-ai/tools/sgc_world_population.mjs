@@ -1,8 +1,8 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { loadTraderDirectory, sellersFor } from './sgc_trader_directory.mjs';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, rankGoals, shouldConsultModel, summarizePlannerWindow,
-  survivalGoal, survivalResponse, terminalReceipt }
+import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, rankGoals, shouldConsultModel, summarizePlannerWindow,
+  spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt }
   from './sgc_agent_decisions.mjs';
 import { materialExpedition, nextExpeditionStep, recordExpeditionStep, rememberWaypointFailure, routeLeg, waypointAvailable }
   from './sgc_expeditions.mjs';
@@ -66,6 +66,7 @@ function distance(a, b) {
 const roles = JSON.parse(await readFile(new URL('../arena/sgc-world-roles.json', import.meta.url), 'utf8'));
 const profiles = roles.profiles;
 const resourceCapabilities = roles.resourceCapabilities ?? [];
+const nativeSpareRags = resourceCapabilities.includes('nativeSpareRags');
 const clanDeliveryEnabled = resourceCapabilities.includes('nativeClanDelivery');
 const individualProfiles = JSON.parse(await readFile(new URL('../arena/sgc-survivor-personalities.json', import.meta.url), 'utf8'));
 let spawnCursor = randomInt(spawnPoints.length);
@@ -345,7 +346,7 @@ async function suspendActiveGoal(agent, npc, interruption) {
     supported: true, interruption }, agent.personality.identity, now);
   const pending = agent.pending;
   const journaled = pending && (['seek_base_material', 'produce_build_material', 'approach_plank_pile', 'approach_timber_source'].includes(pending.goal)
-    || pending.resourceProof || constructionSteps[pending.goal]);
+    || pending.resourceProof || pending.site?.action === 'sgc_cut_spare_rags' || constructionSteps[pending.goal]);
   await rememberSupply(agent, null, null, npc, null, journaled ? pending : null);
   console.log(JSON.stringify({ event: 'goal_state', slot: agent.slot, at: now, plan: agent.goalPlan }));
 }
@@ -396,7 +397,13 @@ async function act(agent) {
   const { snapshot } = entry;
   const { npc, command, inventory, nearby } = snapshot;
   if (npc.bleeding) await suspendActiveGoal(agent, npc, 'Bleeding interrupted the expedition.');
-  if (Date.now() < agent.nextDecision) return;
+  const nowAtSnapshot = Date.now();
+  if (nowAtSnapshot < agent.nextDecision) {
+    const readyRags = command?.action === 'sgc_cut_spare_rags' && agent.pending?.id === command.id
+      && command.status === 'done'
+      && dressingPickup(npc, inventory, nearby, nowAtSnapshot, agent.survivalRetries, agent.failedLoot)?.classname === 'Rag';
+    if (!readyRags) return;
+  }
   if (npc.fighting || npc.unconscious || npc.in_vehicle) {
     if (!npc.bleeding) await suspendActiveGoal(agent, npc, npc.fighting ? 'Combat interrupted the expedition.'
       : 'The survivor cannot continue on foot.');
@@ -511,8 +518,9 @@ async function act(agent) {
 
   const skills = agent.personality.skills;
   const hasDressing = hasUsableDressing(inventory);
-  const dressing = !hasDressing && nearby.find(entity => entity.kind === 'item'
-    && ['BandageDressing', 'Rag'].includes(entity.classname) && entity.distance <= 25);
+  const dressing = !npc.bleeding && dressingPickup(npc, inventory, nearby, nowAtSnapshot, agent.survivalRetries, agent.failedLoot);
+  const stockRagRecipe = nativeSpareRags && !npc.bleeding && !dressing
+    && spareRagRecipe(npc, inventory, nowAtSnapshot, agent.survivalRetries);
   const lootRadius = 9 + skills.scavenging * 2;
   const withinReach = nearby.filter(entity => entity.kind === 'item' && entity.distance <= lootRadius
     && Date.now() >= (agent.failedLoot?.get(entity.classname) ?? 0)
@@ -525,7 +533,7 @@ async function act(agent) {
     ? withinReach.find(entity => fruit.has(entity.classname)) : undefined;
   const drink = !carryingDrink && npc.water < 3500 ? withinReach.find(entity => portableDrink.has(entity.classname)) : undefined;
   const survival = survivalResponse({ npc, inventory, nearby, food: item ?? emergencyFruit, drink,
-    retryAfter: agent.survivalRetries, lootRetryAfter: agent.failedLoot, now: Date.now() });
+    retryAfter: agent.survivalRetries, lootRetryAfter: agent.failedLoot, now: nowAtSnapshot, nativeSpareRags });
   const campMaterial = withinReach.find(entity => buildingSupplies.has(entity.classname));
   const need = wantedSupply(inventory);
   const market = need && sellersFor(traders, need, agent.home)[0];
@@ -724,6 +732,7 @@ async function act(agent) {
       }
     }
     if (dressing) actions.set('stock_dressing', { action: 'pickup', text: dressing.classname });
+    else if (stockRagRecipe) actions.set('stock_dressing', stockRagRecipe.action);
     if (airdrop) actions.set('loot_airdrop', { action: 'loot_container', text: 'sgc_landed_airdrop' });
     if (upgrade) actions.set('wear_upgrade', { action: 'wear', text: upgrade.classname });
     if (!upgrade && clothes) actions.set('gather_clothing', {
@@ -787,7 +796,8 @@ async function act(agent) {
     && (delivery.offer.from === agent.slot || delivery.offer.to === agent.slot)) return;
   const rendezvous = clanDeliveryEnabled && activeHandoffApproach(ledger, Date.now());
   if (!interruption && rendezvous?.to === agent.slot && rendezvous.recipientCommand === command.id) return;
-  const proposal = !interruption && await offerHandoff(agent, entry, ledger, true);
+  const stockDressing = !interruption && actions.has('stock_dressing');
+  const proposal = !interruption && !stockDressing && await offerHandoff(agent, entry, ledger, true);
   if (proposal?.approach) actions.set('approach_clan_handoff', proposal.approach);
   else if (proposal) actions.set('deliver_clan_material', {
     action: 'sgc_transfer_clan_material', text: proposal.offer.resource, target: proposal.offer.to,
@@ -819,11 +829,11 @@ async function act(agent) {
     agent.nextDecision = Date.now() + 5000;
     return;
   }
-  let goal = urgent ?? (collectOutput ? 'collect_recipe_output' : actions.keys().next().value);
+  let goal = urgent ?? (collectOutput ? 'collect_recipe_output' : stockDressing ? 'stock_dressing' : actions.keys().next().value);
   const canBuild = Object.keys(constructionWork).some(candidate => actions.has(candidate));
   const committedBuilder = blueprint && agent.goalPlan?.status === 'active' && !npc.bleeding && npc.health > 50
     && Date.now() >= (agent.nextProjectWorkAt ?? 0);
-  if (!interruption && goal !== 'collect_recipe_output' && (canBuild || committedBuilder || agent.campBuilder
+  if (!interruption && !stockDressing && goal !== 'collect_recipe_output' && (canBuild || committedBuilder || agent.campBuilder
     || (agent.personality.identity.ratings.build * 14 + agent.personality.identity.traits.loyalty / 3 >= 65))) {
     goal = buildGoals.find(candidate => actions.has(candidate)) ?? goal;
   }
@@ -834,7 +844,7 @@ async function act(agent) {
   let source = 'rules';
   let reasoning;
   const now = Date.now();
-  if (!interruption && ![...buildGoals, 'collect_recipe_output', 'wear_upgrade', 'gather_clothing'].includes(goal)) {
+  if (!interruption && ![...buildGoals, 'collect_recipe_output', 'stock_dressing', 'wear_upgrade', 'gather_clothing'].includes(goal)) {
     const options = rankGoals(actions.keys(), agent.personality.identity).slice(0, 1 + agent.personality.identity.ratings.strategy);
     goal = options[0];
     const lastFind = agent.lastFind?.detail;
@@ -879,6 +889,10 @@ async function act(agent) {
   if (currentNpc.unconscious || currentNpc.in_vehicle || Boolean(currentNpc.bleeding) !== Boolean(npc.bleeding)) return;
   if (currentNpc.bleeding && goal !== 'leave_raid_site' && hasUsableDressing(current.snapshot.inventory)) return;
   if (!interruption && provisionNeed(current.snapshot.npc)) return;
+  if (goal === 'stock_dressing' && hasUsableDressing(current.snapshot.inventory)) return;
+  const dressingRecipe = goal === 'craft_dressing' ? survival : goal === 'stock_dressing' && stockRagRecipe;
+  if (dressingRecipe && spareRagRecipe(currentNpc, current.snapshot.inventory, Date.now(), agent.survivalRetries)?.key
+    !== dressingRecipe.key) return;
   const { searchKey, resourcePosition, receiptOutput, resource: acquiredResource, ...action } = actions.get(goal);
   if (constructionWork[goal] && await assignBuilder(agent, goal, action) !== agent.slot) {
     agent.nextDecision = Date.now() + 5000;
@@ -920,7 +934,7 @@ async function act(agent) {
     await saveClanReservations(agent.team, result.reservations);
   }
   const pending = { id: pickupId, goal, site: action, searchKey, building: agent.candidateBuilding,
-    survivalKey: goal === survival?.goal ? survival.key : undefined };
+    survivalKey: dressingRecipe ? dressingRecipe.key : goal === survival?.goal ? survival.key : undefined };
   if (receiptOutput) {
     const { npc: actor, inventory: owned } = current.snapshot;
     const stillNeeded = acquiredResource === 'Nail'
@@ -940,7 +954,7 @@ async function act(agent) {
     agent.recipeRetryAt.set(action.action, Date.now() + 120000);
   }
   if (goal === 'approach_timber_source') agent.nextTimberApproachAt = Date.now() + 90000;
-  if (receiptOutput || ['produce_build_material', 'approach_timber_source'].includes(goal)) {
+  if (receiptOutput || dressingRecipe || ['produce_build_material', 'approach_timber_source'].includes(goal)) {
     await rememberSupply(agent, null, null, npc, null, pending);
   }
   const kind = constructionSteps[goal];

@@ -84,6 +84,7 @@ class IsuItemInfo
 	                   // (z.B. Magazin IN der Waffe) - sonst leer
 	bool worn;         // am Koerper getragen (Kleidungs-/Schulter-Slot),
 	                   // nicht Hand, nicht Cargo
+	bool rag_source;   // Empty, cuttable spare clothing in this survivor's cargo
 	float warmth;      // nur kind=="clothing": heatIsolation aus der Config (0..1)
 	int cargo_size;    // nur kind=="clothing": Stauraum in Slots (Breite*Hoehe), 0 = keiner
 	string slot;       // nur kind=="clothing": Koerper-Slot (Body/Legs/Feet/

@@ -3149,6 +3149,16 @@ class IsuBridge
 	private float m_SgcRagDeadline;
 	private string m_SgcRagCommand;
 
+	private bool SgcIsRagSource(ItemBase item)
+	{
+		if (!Clothing.Cast(item) || item.IsRuined() || item.GetHierarchyRootPlayer() != m_Npc || item.Expansion_IsInventoryLocked())
+			return false;
+		if (!CargoIsEmpty(item) || item.GetInventory().AttachmentCount() > 0 || item.ConfigGetFloat("ragQuantity") <= 0)
+			return false;
+		InventoryLocation location = new InventoryLocation();
+		return item.GetInventory().GetCurrentInventoryLocation(location) && location.GetType() == InventoryLocationType.CARGO;
+	}
+
 	private void SgcCutSpareRags(IsuCommand cmd)
 	{
 		if (!NpcReadyOnFoot())
@@ -3168,10 +3178,7 @@ class IsuBridge
 				continue;
 			if (!tool && candidate.GetType() == cmd.target)
 				tool = candidate;
-			if (garment || candidate.GetType() != cmd.text || !Clothing.Cast(candidate) || !CargoIsEmpty(candidate) || candidate.GetInventory().AttachmentCount() > 0)
-				continue;
-			InventoryLocation location = new InventoryLocation();
-			if (candidate.GetInventory().GetCurrentInventoryLocation(location) && location.GetType() == InventoryLocationType.CARGO)
+			if (!garment && candidate.GetType() == cmd.text && SgcIsRagSource(candidate))
 				garment = candidate;
 		}
 		CraftRag recipe = new CraftRag();
@@ -9848,6 +9855,8 @@ class IsuBridge
 				if (info.cargo_size == 0)
 					info.cargo_size = cs;
 				info.slot = csl;
+				if (SgcWorldSlot() && !info.worn && !info.in_hands && info.health > 0)
+					info.rag_source = SgcIsRagSource(item);
 			}
 
 			// Waffen haben keine GetQuantity (stand immer "x0", obwohl

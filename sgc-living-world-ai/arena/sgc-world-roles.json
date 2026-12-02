@@ -1,5 +1,5 @@
 {
-  "resourceCapabilities": ["nativeResourceBox", "nativeMaterialHandoff", "nativeCarriedSaw"],
+  "resourceCapabilities": ["nativeResourceBox", "nativeMaterialHandoff", "nativeCarriedSaw", "nativeSpareRags"],
   "profiles": [
     {
       "role": "scout",

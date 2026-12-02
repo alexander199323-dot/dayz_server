@@ -15,17 +15,43 @@ export function hasUsableDressing(inventory) {
   return inventory.some(item => dressingTypes.has(item.classname) && item.health > 0 && item.quantity > 0);
 }
 
-export function survivalResponse({ npc, inventory, nearby, food, drink, retryAfter, lootRetryAfter, now }) {
+export function dressingPickup(npc, inventory, nearby, now, retryAfter, lootRetryAfter) {
+  if (hasUsableDressing(inventory)) return undefined;
+  let nearest;
+  for (const item of nearby) {
+    if (item.kind !== 'item' || !dressingTypes.has(item.classname)
+      || !Number.isFinite(item.distance) || item.distance < 0 || item.distance > 25
+      || !Number.isFinite(item.y) || !Number.isFinite(npc.pos_y) || Math.abs(item.y - npc.pos_y) > 1.2
+      || now < (retryAfter?.get('pickup:' + item.classname) ?? 0)
+      || now < (lootRetryAfter?.get(item.classname) ?? 0)) continue;
+    if (!nearest || item.distance < nearest.distance) nearest = item;
+  }
+  return nearest;
+}
+
+export function spareRagRecipe(npc, inventory, now, retryAfter) {
+  if (npc.fighting || npc.in_vehicle || npc.unconscious || hasUsableDressing(inventory)) return undefined;
+  const tool = inventory.find(item => item.classname === 'KitchenKnife' && item.health > 0);
+  if (!tool || (npc.in_hands && npc.in_hands !== tool.classname)) return undefined;
+  const garment = inventory.find(item => [true, 1].includes(item.rag_source) && item.health > 0
+    && !item.worn && !item.in_hands && now >= (retryAfter?.get('cut_rags:' + item.classname) ?? 0));
+  if (!garment) return undefined;
+  return {
+    action: { action: 'sgc_cut_spare_rags', text: garment.classname, target: tool.classname },
+    key: 'cut_rags:' + garment.classname,
+  };
+}
+
+export function survivalResponse({ npc, inventory, nearby, food, drink, retryAfter, lootRetryAfter, now, nativeSpareRags }) {
   const canTry = key => now >= (retryAfter?.get(key) ?? 0);
   if (npc.bleeding) {
     const need = 'bleeding';
     if (hasUsableDressing(inventory)) return { need, nativeBandaging: true };
-    const dressing = nearby.filter(item => item.kind === 'item' && dressingTypes.has(item.classname)
-      && Number.isFinite(item.distance) && item.distance >= 0 && item.distance <= 25
-      && Math.abs(item.y - npc.pos_y) <= 1.2 && canTry('pickup:' + item.classname)
-      && now >= (lootRetryAfter?.get(item.classname) ?? 0)).sort((a, b) => a.distance - b.distance)[0];
+    const dressing = dressingPickup(npc, inventory, nearby, now, retryAfter, lootRetryAfter);
     if (dressing) return { need, goal: 'find_dressing', action: { action: 'pickup', text: dressing.classname },
       key: 'pickup:' + dressing.classname };
+    const recipe = nativeSpareRags && spareRagRecipe(npc, inventory, now, retryAfter);
+    if (recipe) return { need, goal: 'craft_dressing', ...recipe };
     return { need };
   }
 
