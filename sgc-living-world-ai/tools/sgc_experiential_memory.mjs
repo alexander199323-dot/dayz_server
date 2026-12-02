@@ -15,13 +15,14 @@ const allowedActions = new Set([
 ]);
 
 export function emptyExperientialMemory() {
-  return { version: EXPERIENCE_SCHEMA, episodes: [], facts: {}, skills: [] };
+  return { version: EXPERIENCE_SCHEMA, episodes: [], facts: {}, skills: [], relationships: {} };
 }
 
 function validMemory(memory) {
   return memory && memory.version === EXPERIENCE_SCHEMA
     && Array.isArray(memory.episodes) && memory.facts && typeof memory.facts === 'object'
-    && Array.isArray(memory.skills);
+    && Array.isArray(memory.skills)
+    && (!memory.relationships || typeof memory.relationships === 'object');
 }
 
 export function normalizeExperientialMemory(memory) {
@@ -47,6 +48,8 @@ export function normalizeExperientialMemory(memory) {
       skill && typeof skill.key === 'string' && Array.isArray(skill.sequence)
       && skill.sequence.length >= 2 && skill.sequence.every(action => allowedActions.has(action)))
       .slice(-skillLimit),
+    relationships: memory.relationships && typeof memory.relationships === 'object'
+      ? memory.relationships : {},
   };
 }
 
@@ -86,7 +89,34 @@ export function recordExperience(memory, episode, now = Date.now()) {
   if (index >= 0) domainRecords[index] = next;
   else domainRecords.push(next);
   facts[episode.domain] = domainRecords.slice(-factLimit);
-  return { ...current, episodes, facts };
+  const relationships = { ...current.relationships };
+  const partnerSlot = episode.context?.partnerSlot;
+  if (['social', 'cooperation'].includes(episode.domain) && typeof partnerSlot === 'string'
+    && partnerSlot.length > 0) {
+    const partner = relationships[partnerSlot] ?? { successes: 0, failures: 0, utility: 0, confidence: 0,
+      receiptIds: [], at: now };
+    if (!partner.receiptIds.includes(episode.receiptId)) {
+      const successes = partner.successes + (success ? 1 : 0);
+      const failures = partner.failures + (success ? 0 : 1);
+      const observations = successes + failures;
+      relationships[partnerSlot] = {
+        ...partner,
+        successes,
+        failures,
+        utility: (successes - failures) / observations,
+        confidence: Math.min(1, observations / 3),
+        receiptIds: [...partner.receiptIds, episode.receiptId].slice(-receiptLimit),
+        at: now,
+      };
+    }
+  }
+  return { ...current, episodes, facts, relationships };
+}
+
+export function relationshipUtility(memory, partnerSlot) {
+  if (!validMemory(memory)) return 0;
+  const relationship = memory.relationships?.[partnerSlot];
+  return relationship ? relationship.utility * relationship.confidence : 0;
 }
 
 export function learnedUtility(memory, domain, key, action) {

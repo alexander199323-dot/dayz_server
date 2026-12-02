@@ -1402,7 +1402,8 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
       key: goal,
       action,
       outcome: receipt.status,
-      context: { team: agent.team, slot: agent.slot, name: npc.name, classname: npc.classname },
+      context: { team: agent.team, slot: agent.slot, name: npc.name, classname: npc.classname,
+        partnerSlot: skillPending?.site?.target ?? skillPending?.target ?? null },
     }, event.at);
     if (receipt.status === 'done') {
       const sequence = ['move_to', action];

@@ -8,6 +8,7 @@ import {
   rankWithExperience,
   discoverSkill,
   developedProfile,
+  relationshipUtility,
 } from './sgc_experiential_memory.mjs';
 
 test('experiential episodes are receipt-deduplicated and consolidated into bounded facts', () => {
@@ -113,4 +114,26 @@ test('personality development is bounded and reconstructable from verified episo
   assert.ok(developed.ratings.build >= baseline.ratings.build);
   assert.ok(developed.ratings.build <= 5);
   assert.equal(normalizeExperientialMemory(developedProfile(baseline, memory) && memory).episodes.length, 8);
+});
+
+test('social experience remains isolated to a stable partner slot', () => {
+  let memory = emptyExperientialMemory();
+  memory = recordExperience(memory, {
+    receiptId: 'social-1',
+    domain: 'social',
+    key: 'greet_survivor',
+    action: 'sgc_social_greet',
+    outcome: 'done',
+    context: { slot: 'sgcworld01', partnerSlot: 'sgcworld02' },
+  }, 1000);
+  memory = recordExperience(memory, {
+    receiptId: 'social-2',
+    domain: 'cooperation',
+    key: 'give_item',
+    action: 'give_item',
+    outcome: 'done',
+    context: { slot: 'sgcworld01', partnerSlot: 'sgcworld02' },
+  }, 2000);
+  assert.ok(relationshipUtility(memory, 'sgcworld02') > 0);
+  assert.equal(relationshipUtility(memory, 'sgcworld03'), 0);
 });
