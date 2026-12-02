@@ -886,9 +886,11 @@ class IsuBridge
 				SgcPlaceBsWall(cmd, "window");
 				break;
 			case "sgc_place_bs_doorway":
+			case "sgc_place_bs_planned_doorway":
 				SgcPlaceBsWall(cmd, "doorway");
 				break;
 			case "sgc_place_bs_door":
+			case "sgc_place_bs_planned_door":
 				SgcPlaceBsWall(cmd, "door");
 				break;
 			case "sgc_finish_bs_wall":
@@ -899,6 +901,7 @@ class IsuBridge
 				SgcFinishBsWall(cmd, "window");
 				break;
 			case "sgc_finish_bs_doorway":
+			case "sgc_finish_bs_planned_doorway":
 				SgcFinishBsWall(cmd, "doorway");
 				break;
 			case "sgc_open_bs_door":
@@ -6960,7 +6963,7 @@ class IsuBridge
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
-		bool plannedWall = cmd.action == "sgc_place_bs_planned_wall";
+		bool plannedWall = cmd.action.IndexOf("sgc_place_bs_planned_") == 0;
 		float supportTolerance = 0.35;
 		if (plannedWall)
 			supportTolerance = 0.25;
@@ -7179,7 +7182,7 @@ class IsuBridge
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
-		bool plannedWall = cmd.action == "sgc_finish_bs_planned_wall";
+		bool plannedWall = cmd.action.IndexOf("sgc_finish_bs_planned_") == 0;
 		string owner = m_Npc.SgcTerritoryOwnerID();
 		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0)
 		{
