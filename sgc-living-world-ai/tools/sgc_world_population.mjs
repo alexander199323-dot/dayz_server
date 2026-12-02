@@ -1378,7 +1378,7 @@ async function readStrategicMemory(file) {
 async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction = null, previousMemory) {
   const file = strategicMemoryPath(agent.slot);
   const previous = previousMemory ?? (await readStrategicMemory(file)) ?? {};
-  pendingAction = pendingAction ?? previous.pendingAction;
+  const skillPending = pendingAction ?? previous.pendingAction;
   const history = Array.isArray(previous.recent) ? previous.recent : [];
   const event = receipt && { id: receipt.id, status: receipt.status, goal, detail, x: npc.pos_x, z: npc.pos_z, at: Date.now() };
   const expeditionRoutes = learnExpeditionRoutes && receipt
@@ -1395,14 +1395,14 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
           : goal.includes('wall') || goal.includes('floor') || goal.includes('foundation') || goal.includes('hq')
             ? 'construction'
             : 'navigation';
-    const action = receipt.action ?? pendingAction?.site?.action ?? 'move_to';
+    const action = receipt.action ?? skillPending?.site?.action ?? 'move_to';
     experientialMemory = recordExperience(experientialMemory, {
       receiptId: receipt.id,
       domain,
       key: goal,
       action,
       outcome: receipt.status,
-      context: { team: agent.team, slot: agent.slot },
+      context: { team: agent.team, slot: agent.slot, name: npc.name, classname: npc.classname },
     }, event.at);
     if (receipt.status === 'done') {
       const sequence = ['move_to', action];
