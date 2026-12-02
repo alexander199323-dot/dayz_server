@@ -893,6 +893,9 @@ class IsuBridge
 			case "sgc_place_bs_planned_door":
 				SgcPlaceBsWall(cmd, "door");
 				break;
+			case "sgc_place_bs_planned_roof":
+				SgcPlaceBsWall(cmd, "roof");
+				break;
 			case "sgc_finish_bs_wall":
 			case "sgc_finish_bs_planned_wall":
 				SgcFinishBsWall(cmd, "wall");
@@ -903,6 +906,9 @@ class IsuBridge
 			case "sgc_finish_bs_doorway":
 			case "sgc_finish_bs_planned_doorway":
 				SgcFinishBsWall(cmd, "doorway");
+				break;
+			case "sgc_finish_bs_planned_roof":
+				SgcFinishBsWall(cmd, "roof");
 				break;
 			case "sgc_open_bs_door":
 				SgcOperateBsDoor(cmd, true);
@@ -6634,7 +6640,7 @@ class IsuBridge
 
 	private void SgcStageBsWallSupply(IsuCommand cmd)
 	{
-		if (cmd.target != "BSBB_WALL4_FR" && cmd.target != "BSBB_WALL4_PLK" && cmd.target != "BSBB_WALLWIN_FR" && cmd.target != "BSBB_WALLWIN_PLK" && cmd.target != "BSBB_WALLDOOR_FR" && cmd.target != "BSBB_WALLDOOR_PLK" && cmd.target != "BSBB_DOOR1_T1")
+		if (cmd.target != "BSBB_WALL4_FR" && cmd.target != "BSBB_WALL4_PLK" && cmd.target != "BSBB_WALLWIN_FR" && cmd.target != "BSBB_WALLWIN_PLK" && cmd.target != "BSBB_WALLDOOR_FR" && cmd.target != "BSBB_WALLDOOR_PLK" && cmd.target != "BSBB_DOOR1_T1" && cmd.target != "BSBB_FLATROOF4_FR" && cmd.target != "BSBB_FLATROOF4_T1")
 		{
 			m_CmdStatus = "failed";
 			m_CmdDetail = "Wall supply staging requires a supported native wall bill";
@@ -6665,6 +6671,8 @@ class IsuBridge
 			string hostClass = "BSBB_FOUND4_T1";
 			if (pieceType == "BSBB_DOOR1_T1")
 				hostClass = "BSBB_WALLDOOR_PLK";
+			else if (pieceType == "BSBB_FLATROOF4_FR" || pieceType == "BSBB_FLATROOF4_T1")
+				hostClass = "BSBB_WALL4_PLK";
 			approved = SgcCanStageBsWallSupply(site, territory, hostClass);
 		}
 		else
@@ -6828,7 +6836,7 @@ class IsuBridge
 		m_SgcBuildPose.terrain_max_y = terrainMax;
 	}
 
-	private void SgcNoteBsWallBuildPose(BSBB_Base piece, BSBB_Base host, string receiver, string male)
+	private void SgcNoteBsWallBuildPose(BSBB_Base piece, BSBB_Base host, string receiver, string male, BSBB_Base roofSupport = null, string roofMale = "")
 	{
 		SgcNoteBsBuildPose(piece);
 		if (!m_SgcBuildPose || !host)
@@ -6840,6 +6848,17 @@ class IsuBridge
 		m_SgcBuildPose.host_z = hostPosition[2];
 		m_SgcBuildPose.host_receiver = receiver;
 		m_SgcBuildPose.host_male = male;
+		if (roofSupport)
+		{
+			vector pos = roofSupport.GetPosition();
+			m_SgcBuildPose.roof_support = new IsuBsRoofSupport();
+			m_SgcBuildPose.roof_support.classname = roofSupport.GetType();
+			m_SgcBuildPose.roof_support.x = pos[0];
+			m_SgcBuildPose.roof_support.y = pos[1];
+			m_SgcBuildPose.roof_support.z = pos[2];
+			m_SgcBuildPose.roof_support.receiver = "Top";
+			m_SgcBuildPose.roof_support.male = roofMale;
+		}
 	}
 
 	private BSBB_Base SgcBsFloorSurface(vector near, out vector contact)
@@ -6976,24 +6995,111 @@ class IsuBridge
 		return "";
 	}
 
+	private void SgcBsAttachmentSocket(string kind, out string hostClass, out string receiver, out string male, out bool reversed, out int rotation)
+	{
+		hostClass = "BSBB_FOUND4_T1";
+		receiver = "North";
+		male = "Bottom";
+		reversed = false;
+		rotation = 0;
+		if (kind == "door")
+		{
+			hostClass = "BSBB_WALLDOOR_PLK";
+			receiver = "Door";
+			male = "Door";
+		}
+		else if (kind == "roof")
+		{
+			hostClass = "BSBB_WALL4_PLK";
+			receiver = "Top";
+		}
+	}
+
+	private BSBB_Pose SgcBsRoofSocketPose(BSBB_Base support, BSBB_TypeInfo roofInfo, string pieceClass, string maleName, vector expected)
+	{
+		BSBB_TypeInfo supportInfo = BSBB_Catalog.Info(support);
+		if (!supportInfo || !roofInfo)
+			return null;
+		BSBB_Socket top = supportInfo.Socket("Top");
+		BSBB_Socket male = roofInfo.Socket(maleName);
+		if (!top || !top.IsReceiver() || !male || !male.m_Male || !top.Accepts(pieceClass, maleName))
+			return null;
+		for (int i = 0; i < 2; i++)
+		{
+			bool reverse = i == 1;
+			if (reverse && (!top.m_Reverse || roofInfo.m_NoReverse))
+				continue;
+			BSBB_Pose pose = BSBB_Snap.Snap(support, top, male, reverse, 0);
+			if (!pose)
+				continue;
+			BSBB_Compound.AdjustSnap(roofInfo, pose);
+			if (vector.Distance(pose.m_Pos, expected) <= 0.25 && BSBB_Snap.DifAngle(pose.m_Yaw, 0) <= 1.0)
+				return pose;
+		}
+		return null;
+	}
+
+	private BSBB_Pose SgcBsSupportedRoof(IsuCommand cmd, BSBB_Base anchor, string pieceClass, BSBB_Territory territory, out BSBB_Base otherSupport)
+	{
+		otherSupport = null;
+		vector expected = Vector(cmd.bs_edge_x, cmd.bs_roof_y, cmd.bs_edge_z);
+		vector anchorPos = anchor.GetPosition();
+		vector floorPos = Vector(cmd.bs_edge_x, anchorPos[1], cmd.bs_edge_z);
+		vector otherPos = Vector(cmd.bs_roof_other_x, anchorPos[1], cmd.bs_roof_other_z);
+		string owner = m_Npc.SgcTerritoryOwnerID();
+		if (anchor.BSBB_Owner() != owner || Math.AbsFloat(expected[1] - anchorPos[1] - 3.0) > 0.25)
+			return null;
+		if (Math.AbsFloat(Dist2D(anchorPos, floorPos) - 2.0) > 0.25 || Math.AbsFloat(Dist2D(otherPos, floorPos) - 2.0) > 0.25 || Math.AbsFloat(Dist2D(anchorPos, otherPos) - 2.8284) > 0.25)
+			return null;
+		BSBB_TypeInfo roofInfo = BSBB_Catalog.InfoClass(pieceClass);
+		BSBB_Pose pose = SgcBsRoofSocketPose(anchor, roofInfo, pieceClass, cmd.bs_roof_male, expected);
+		if (!pose)
+			return null;
+		array<Object> nearby = new array<Object>();
+		array<CargoBase> cargos = new array<CargoBase>();
+		GetGame().GetObjectsAtPosition3D(floorPos, 1.0, nearby, cargos);
+		bool hasFloor = false;
+		foreach (Object object : nearby)
+		{
+			BSBB_Base floor = BSBB_Base.Cast(object);
+			if (floor && floor.GetType() == "BSBB_FOUND4_T1" && floor.BSBB_Owner() == owner && vector.Distance(floor.GetPosition(), floorPos) <= 0.25 && SgcCanUseBsPiece(floor, territory, false))
+			{
+				hasFloor = true;
+				break;
+			}
+		}
+		if (!hasFloor)
+			return null;
+		nearby.Clear();
+		cargos.Clear();
+		GetGame().GetObjectsAtPosition3D(otherPos, 1.0, nearby, cargos);
+		foreach (Object neighbour : nearby)
+		{
+			BSBB_Base wall = BSBB_Base.Cast(neighbour);
+			if (!wall || (wall.GetType() != "BSBB_WALL4_PLK" && wall.GetType() != "BSBB_WALLDOOR_PLK"))
+				continue;
+			if (wall.BSBB_Owner() != owner || vector.Distance(wall.GetPosition(), otherPos) > 0.25 || !SgcCanUseBsPiece(wall, territory, false))
+				continue;
+			if (SgcBsRoofSocketPose(wall, roofInfo, pieceClass, cmd.bs_roof_other_male, expected))
+			{
+				otherSupport = wall;
+				return pose;
+			}
+		}
+		return null;
+	}
+
 	private void SgcPlaceBsWallOwned(IsuCommand cmd, string kind)
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
-		bool plannedWall = cmd.action.IndexOf("sgc_place_bs_planned_") == 0;
-		float supportTolerance = 0.35;
-		if (plannedWall)
-			supportTolerance = 0.25;
 		string owner = m_Npc.SgcTerritoryOwnerID();
-		string receiverName = "North";
-		string maleName = "Bottom";
-		string hostClass = "BSBB_FOUND4_T1";
-		if (kind == "door")
-		{
-			receiverName = "Door";
-			maleName = "Door";
-			hostClass = "BSBB_WALLDOOR_PLK";
-		}
+		string hostClass, receiverName, maleName;
+		bool reversed;
+		int rotation;
+		SgcBsAttachmentSocket(kind, hostClass, receiverName, maleName, reversed, rotation);
+		if (kind == "roof")
+			maleName = cmd.bs_roof_male;
 		receiverName = SgcBsWallReceiver(cmd, receiverName);
 		if (receiverName == "")
 			return;
@@ -7032,11 +7138,21 @@ class IsuBridge
 			finished = expected;
 			holo = "BSBB_DOOR1_HOLO";
 		}
+		else if (kind == "roof")
+		{
+			expected = "BSBB_FLATROOF4_FR";
+			finished = "BSBB_FLATROOF4_T1";
+			holo = "BSBB_FLATROOF4_HOLO";
+		}
 
 		array<Object> objects = new array<Object>();
 		array<CargoBase> cargos = new array<CargoBase>();
 		GetGame().GetObjectsAtPosition3D(site, 3.0, objects, cargos);
 		BSBB_Base host;
+		bool plannedWall = cmd.action.IndexOf("sgc_place_bs_planned_") == 0;
+		float supportTolerance = 0.35;
+		if (plannedWall)
+			supportTolerance = 0.25;
 		foreach (Object object : objects)
 		{
 			BSBB_Base candidate = BSBB_Base.Cast(object);
@@ -7069,13 +7185,21 @@ class IsuBridge
 			m_CmdDetail = "The finished host does not expose the required compatible snap socket";
 			return;
 		}
-		BSBB_Pose preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
+		BSBB_Base roofSupport;
+		BSBB_Pose preview;
+		if (kind == "roof")
+			preview = SgcBsSupportedRoof(cmd, host, holo, territory, roofSupport);
+		else
+			preview = BSBB_Snap.Snap(host, receiver, male, reversed, rotation);
 		if (!preview)
 		{
 			m_CmdDetail = "Native floor-to-wall snap pose could not be calculated";
+			if (kind == "roof")
+				m_CmdDetail = "Roof requires two aligned owned wall tops and the finished floor";
 			return;
 		}
-		BSBB_Compound.AdjustSnap(pieceInfo, preview);
+		if (kind != "roof")
+			BSBB_Compound.AdjustSnap(pieceInfo, preview);
 		if (plannedWall && !SgcBsExpectedEdge(cmd, preview.m_Pos))
 		{
 			m_CmdDetail = "Native snap is outside the planned exterior edge";
@@ -7099,7 +7223,10 @@ class IsuBridge
 				vector existingPosition = existing.GetPosition();
 				if (Math.AbsFloat(existingPosition[1] - preview.m_Pos[1]) > 0.25)
 					continue;
-				SgcNoteBsWallBuildPose(existing, host, receiverName, maleName);
+				vector existingAngles = existing.GetOrientation();
+				if ((kind == "roof") && BSBB_Snap.DifAngle(existingAngles[0], preview.m_Yaw) > 1.0)
+					continue;
+				SgcNoteBsWallBuildPose(existing, host, receiverName, maleName, roofSupport, cmd.bs_roof_other_male);
 				m_CmdStatus = "done";
 				m_CmdDetail = "Already connected native " + existing.GetType();
 				return;
@@ -7170,9 +7297,11 @@ class IsuBridge
 			return;
 		}
 		vector piecePosition = piece.GetPosition();
-		if (piece.GetType() != expected || Dist2D(piecePosition, preview.m_Pos) > 0.35 || Math.AbsFloat(piecePosition[1] - preview.m_Pos[1]) > 0.25)
+		vector pieceAngles = piece.GetOrientation();
+		bool wrongHeading = (kind == "roof") && BSBB_Snap.DifAngle(pieceAngles[0], preview.m_Yaw) > 1.0;
+		if (piece.GetType() != expected || Dist2D(piecePosition, preview.m_Pos) > 0.35 || Math.AbsFloat(piecePosition[1] - preview.m_Pos[1]) > 0.25 || wrongHeading)
 		{
-			m_CmdDetail = "Native BS wall placement outcome did not match the calculated socket pose";
+			m_CmdDetail = "Native BS placement outcome unconfirmed: piece did not match the calculated socket pose";
 			return;
 		}
 		if (freeSite && piece.BSBB_Owner() == "" && !piece.SgcBindNewBsPieceOwner(owner))
@@ -7180,9 +7309,14 @@ class IsuBridge
 			m_CmdDetail = "Native BS wall placement outcome unconfirmed: clan ownership could not be bound";
 			return;
 		}
-		if (!SgcCanUseBsPiece(piece, territory, false) || !SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
+		if (!SgcCanUseBsPiece(piece, territory, false))
+		{
+			m_CmdDetail = "Native BS placement outcome unconfirmed: current clan permission could not be verified";
 			return;
-		SgcNoteBsWallBuildPose(piece, host, receiverName, maleName);
+		}
+		if (!SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
+			return;
+		SgcNoteBsWallBuildPose(piece, host, receiverName, maleName, roofSupport, cmd.bs_roof_other_male);
 		m_CmdStatus = "done";
 		m_CmdDetail = "Placed native " + piece.GetType() + " at " + piece.GetPosition();
 	}
@@ -7202,10 +7336,6 @@ class IsuBridge
 	{
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
-		bool plannedWall = cmd.action.IndexOf("sgc_finish_bs_planned_") == 0;
-		string receiverName = SgcBsWallReceiver(cmd, "North");
-		if (receiverName == "")
-			return;
 		string owner = m_Npc.SgcTerritoryOwnerID();
 		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0)
 		{
@@ -7216,6 +7346,20 @@ class IsuBridge
 		BSBB_Territory territory = BSBB_Territory.Get();
 		if (!territory)
 			return;
+		string hostClass, receiverName, maleName;
+		bool reversed;
+		int rotation;
+		SgcBsAttachmentSocket(kind, hostClass, receiverName, maleName, reversed, rotation);
+		if (kind == "roof")
+			maleName = cmd.bs_roof_male;
+		receiverName = SgcBsWallReceiver(cmd, receiverName);
+		if (receiverName == "")
+			return;
+		bool vertical = kind == "roof";
+		bool plannedWall = cmd.action.IndexOf("sgc_finish_bs_planned_") == 0;
+		float supportTolerance = 0.35;
+		if (plannedWall)
+			supportTolerance = 0.25;
 		array<Object> objects = new array<Object>();
 		array<CargoBase> cargos = new array<CargoBase>();
 		GetGame().GetObjectsAtPosition3D(site, 3.0, objects, cargos);
@@ -7223,10 +7367,10 @@ class IsuBridge
 		foreach (Object object : objects)
 		{
 			BSBB_Base candidate = BSBB_Base.Cast(object);
-			if (candidate && candidate.GetType() == "BSBB_FOUND4_T1" && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
+			if (candidate && candidate.GetType() == hostClass && Dist2D(candidate.GetPosition(), site) <= 0.35 && SgcCanUseBsPiece(candidate, territory, false))
 			{
 				vector supportPosition = candidate.GetPosition();
-				if (plannedWall && Math.AbsFloat(supportPosition[1] - site[1]) > 0.25)
+				if ((plannedWall || vertical) && Math.AbsFloat(supportPosition[1] - site[1]) > supportTolerance)
 					continue;
 				host = candidate;
 				break;
@@ -7234,12 +7378,13 @@ class IsuBridge
 		}
 		if (!host)
 		{
-			m_CmdDetail = "Native wall finishing requires an owned finished clan floor";
+			m_CmdDetail = "Native finishing requires the owned finished support";
 			return;
 		}
 
 		string frameClass = "BSBB_WALL4_FR";
 		string finishedClass = "BSBB_WALL4_PLK";
+		BSBB_Base roofSupport;
 		if (kind == "window")
 		{
 			frameClass = "BSBB_WALLWIN_FR";
@@ -7249,6 +7394,20 @@ class IsuBridge
 		{
 			frameClass = "BSBB_WALLDOOR_FR";
 			finishedClass = "BSBB_WALLDOOR_PLK";
+		}
+		else if (kind == "roof")
+		{
+			frameClass = "BSBB_FLATROOF4_FR";
+			finishedClass = "BSBB_FLATROOF4_T1";
+			BSBB_Pose roof = SgcBsSupportedRoof(cmd, host, finishedClass, territory, roofSupport);
+			if (!roof)
+			{
+				m_CmdDetail = "Roof requires two aligned owned wall tops and the finished floor";
+				return;
+			}
+			objects.Clear();
+			cargos.Clear();
+			GetGame().GetObjectsAtPosition3D(roof.m_Pos, 1.0, objects, cargos);
 		}
 		BSBB_Base frame;
 		BSBB_Base finished;
@@ -7267,13 +7426,17 @@ class IsuBridge
 			if (!hostInfo || !pieceInfo)
 				continue;
 			receiver = hostInfo.Socket(receiverName);
-			male = pieceInfo.Socket("Bottom");
+			male = pieceInfo.Socket(maleName);
 			if (!receiver || !male || !receiver.IsReceiver() || !male.m_Male)
 				continue;
-			preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
+			if (kind == "roof")
+				preview = SgcBsSupportedRoof(cmd, host, candidatePiece.GetType(), territory, roofSupport);
+			else
+				preview = BSBB_Snap.Snap(host, receiver, male, reversed, rotation);
 			if (!preview)
 				continue;
-			BSBB_Compound.AdjustSnap(pieceInfo, preview);
+			if (kind != "roof")
+				BSBB_Compound.AdjustSnap(pieceInfo, preview);
 			vector candidatePosition = candidatePiece.GetPosition();
 			if (Dist2D(candidatePosition, preview.m_Pos) > 0.35 || Math.AbsFloat(candidatePosition[1] - preview.m_Pos[1]) > 0.25)
 				continue;
@@ -7282,6 +7445,9 @@ class IsuBridge
 				m_CmdDetail = "Native snap is outside the planned exterior edge";
 				return;
 			}
+			vector candidateAngles = candidatePiece.GetOrientation();
+			if (vertical && BSBB_Snap.DifAngle(candidateAngles[0], preview.m_Yaw) > 1.0)
+				continue;
 			if (candidatePiece.GetType() == finishedClass)
 				finished = candidatePiece;
 			else
@@ -7289,7 +7455,7 @@ class IsuBridge
 		}
 		if (finished)
 		{
-			SgcNoteBsWallBuildPose(finished, host, receiverName, "Bottom");
+			SgcNoteBsWallBuildPose(finished, host, receiverName, maleName, roofSupport, cmd.bs_roof_other_male);
 			m_CmdStatus = "done";
 			m_CmdDetail = "Owned " + kind + " is finished";
 			return;
@@ -7365,19 +7531,26 @@ class IsuBridge
 			if (!hostInfo || !pieceInfo)
 				continue;
 			receiver = hostInfo.Socket(receiverName);
-			male = pieceInfo.Socket("Bottom");
+			male = pieceInfo.Socket(maleName);
 			if (!receiver || !male || !receiver.IsReceiver() || !male.m_Male)
 				continue;
-			preview = BSBB_Snap.Snap(host, receiver, male, false, 0);
+			if (kind == "roof")
+				preview = SgcBsSupportedRoof(cmd, host, finishedClass, territory, roofSupport);
+			else
+				preview = BSBB_Snap.Snap(host, receiver, male, reversed, rotation);
 			if (!preview)
 				continue;
-			BSBB_Compound.AdjustSnap(pieceInfo, preview);
+			if (kind != "roof")
+				BSBB_Compound.AdjustSnap(pieceInfo, preview);
 			vector upgradedPosition = upgradedPiece.GetPosition();
 			if (Dist2D(upgradedPosition, preview.m_Pos) > 0.35 || Math.AbsFloat(upgradedPosition[1] - preview.m_Pos[1]) > 0.25)
 				continue;
+			vector upgradedAngles = upgradedPiece.GetOrientation();
+			if (vertical && BSBB_Snap.DifAngle(upgradedAngles[0], preview.m_Yaw) > 1.0)
+				continue;
 			if (!SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
 				return;
-			SgcNoteBsWallBuildPose(upgradedPiece, host, receiverName, "Bottom");
+			SgcNoteBsWallBuildPose(upgradedPiece, host, receiverName, maleName, roofSupport, cmd.bs_roof_other_male);
 			m_CmdStatus = "done";
 			m_CmdDetail = "Native BS " + kind + " upgrade completed";
 			return;

@@ -98,6 +98,16 @@ class IsuBuildMaterialUse
 	int ground_quantity;
 }
 
+class IsuBsRoofSupport
+{
+	string classname;
+	float x;
+	float y;
+	float z;
+	string receiver;
+	string male;
+}
+
 class IsuBuildPose
 {
 	string classname;
@@ -112,6 +122,7 @@ class IsuBuildPose
 	float host_z;
 	string host_receiver;
 	string host_male;
+	ref IsuBsRoofSupport roof_support;
 }
 
 class IsuCommandStatus
@@ -213,6 +224,11 @@ class IsuCommand
 	float z;
 	float bs_edge_x;    // Projected world edge for planned BS wall commands.
 	float bs_edge_z;
+	float bs_roof_y;
+	string bs_roof_male;
+	string bs_roof_other_male;
+	float bs_roof_other_x;
+	float bs_roof_other_z;
 	string loadout;     // nur fuer "spawn", leer = HumanLoadout.json
 	string text;        // generischer Parameter: Classname-Filter (pickup, spawn_item,
 	                    // spawn_infected), Spielername (teleport_player),
