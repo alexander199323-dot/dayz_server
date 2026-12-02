@@ -107,8 +107,11 @@ Write-Output 'PASS approval with complete and incomplete work, including no-retr
 
 & {
     $root = New-Sandbox 'queue-resume'
-    $probe = [pscustomobject]@{ Calls = 0; Mode = 'throttled'; Issue = 3 }
+    $probe = [pscustomobject]@{ Calls = 0; Mode = 'throttled'; Issue = 3; NotBefore = $null }
     function node {
+        if ($probe.NotBefore) {
+            Assert-That ([DateTimeOffset]::UtcNow -ge $probe.NotBefore) 'The queue polled before its saved retry time.'
+        }
         $probe.Calls++
         if ($probe.Calls -eq 1) {
             Assert-That ($args.Count -eq 2) 'Unexpected retained issue on first dispatch.'
@@ -143,7 +146,8 @@ Write-Output 'PASS approval with complete and incomplete work, including no-retr
     $held = Get-State $root
     Assert-That ($held.queueFailures -eq 2 -and $held.queueReason -eq 'offline' -and
         ([DateTimeOffset]::Parse($held.queueRetryAt) - [DateTimeOffset]::UtcNow).TotalSeconds -ge 115) 'Queue failure did not increase the retained backoff.'
-    $held.queueRetryAt = [DateTimeOffset]::UtcNow.AddSeconds(-1).ToString('o')
+    $probe.NotBefore = [DateTimeOffset]::UtcNow.AddSeconds(2)
+    $held.queueRetryAt = $probe.NotBefore.ToString('o')
     $held | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root '.git\sgc-dev-status.json') -Encoding UTF8
     $probe.Mode = 'available'
     $probe.Issue = 2
@@ -158,7 +162,7 @@ Write-Output 'PASS approval with complete and incomplete work, including no-retr
         $verified.approvedIssue -eq 3 -and $verified.attempts.Count -eq 2) 'The queued handoff did not resume the retained issue.'
     & $controller @run -QueueApprovalPath $approval | Out-Null
     Assert-That ($probe.Calls -eq 5 -and $verified.queueFailures -eq 0 -and (Get-State $root).attempts.Count -eq 2) 'Verified work polled or dispatched again.'
-    Write-Output 'PASS queue authorization, throttling and same-issue handoff'
+    Write-Output 'PASS queue authorization, automatic cooldown recovery and same-issue handoff'
 }
 
 $root = New-Sandbox 'controls'

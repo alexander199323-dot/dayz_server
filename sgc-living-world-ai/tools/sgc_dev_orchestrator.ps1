@@ -216,6 +216,18 @@ try {
         $agent = $null
         $soonest = $deadline
         $now = [DateTimeOffset]::UtcNow
+        if ($queueGated -and $QueueApprovalPath -and $queueRetryAt) {
+            $queueReady = [DateTimeOffset]::Parse($queueRetryAt)
+            if ($queueReady -gt $now) {
+                if ($nextCheckpoint -lt $now) {
+                    Save-Status 'queue_waiting' ''
+                    $nextCheckpoint = $now.AddSeconds(10)
+                }
+                if ($queueReady -ge $deadline) { return }
+                Start-Sleep -Milliseconds 300
+                continue
+            }
+        }
         foreach ($candidate in $providers) {
             $previous = Get-LastAttempt $candidate
             if ($previous.retryAfter) {
@@ -251,10 +263,6 @@ try {
                 Save-Status 'queue_waiting' ''
                 return
             }
-            if ($queueRetryAt -and [DateTimeOffset]::Parse($queueRetryAt) -gt $now) {
-                Save-Status 'queue_waiting' ''
-                return
-            }
             $queueArgs = @((Join-Path $PSScriptRoot 'sgc_dev_queue.mjs'), $QueueApprovalPath)
             if ($assignment) { $queueArgs += [string]$assignment }
             $rawQueue = node @queueArgs
@@ -262,7 +270,7 @@ try {
             $queueRetryAt = $null
             if (!$queue -or $queue.status -ne 'ok') {
                 $queueReason = if ($queue) { $queue.status } else { 'queue_check_failed' }
-                if ($queueReason -in 'throttled','offline') {
+                if ($queueReason -in 'throttled','offline','http_500','http_502','http_503','http_504') {
                     $fallbackDelay = 60 * [Math]::Pow(2, [Math]::Min(6, $queueFailures))
                     $queueFailures = [Math]::Min(7, $queueFailures + 1)
                     $retryAt = [DateTimeOffset]::UtcNow
@@ -274,6 +282,11 @@ try {
                     $queueRetryAt = $retryAt.AddSeconds($fallbackDelay).ToString('o')
                 }
                 Save-Status 'queue_waiting' ''
+                if ($queueRetryAt -and [DateTimeOffset]::Parse($queueRetryAt) -lt $deadline) {
+                    $attempts.Remove($agent)
+                    $nextCheckpoint = [DateTimeOffset]::UtcNow.AddSeconds(10)
+                    continue
+                }
                 return
             }
             $queueFailures = 0
@@ -348,7 +361,8 @@ try {
             $lastResult = 'review_required'
         }
     }
-    Save-Status $lastResult ''
+    if ($queueRetryAt) { Save-Status 'queue_waiting' '' }
+    else { Save-Status $lastResult '' }
 } catch {
     if ($claimed) {
         if ($job) { $job.Dispose(); $job = $null }

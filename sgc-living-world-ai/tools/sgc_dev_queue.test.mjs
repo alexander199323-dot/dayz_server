@@ -60,6 +60,10 @@ test('fails closed and can fetch again after network failure or throttling', asy
     ...config, fetcher: async () => new Response(null, { status: 429, headers: { 'retry-after': '360' } }),
   });
   assert.deepEqual(throttled, { status: 'throttled', assignments: [], retryAfterSeconds: 360 });
+  const unavailable = await readApprovedAssignments({
+    ...config, fetcher: async () => new Response(null, { status: 503, headers: { 'retry-after': '145' } }),
+  });
+  assert.deepEqual(unavailable, { status: 'http_503', assignments: [], retryAfterSeconds: 145 });
   const recovered = await readApprovedAssignments({ ...config, fetcher: async () => fakeResponse([issue(2, 'ORCH-MVP')]) });
   assert.equal(recovered.assignments.length, 1);
 });

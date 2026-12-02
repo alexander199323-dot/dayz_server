@@ -31,7 +31,7 @@ The read-only queue accepts a local approval file with `trustedAuthors` entries 
 
 The sandbox supports `ORCH-MVP` only. The queue passes locally approved IDs and priority to the supervisor. It does not send remote issue text to workers. The credential is removed from the worker's environment before launch.
 
-For a queue-gated sandbox, supply the approval file on every start. Before each new worker, including a handoff, the supervisor rechecks the original issue and its local approval. A removed approval or closed issue leaves the work on disk. A transient outage or throttle records a retry time in the checkpoint. GitHub reset and retry hints set a minimum wait. Consecutive transient failures increase the saved fallback delay until a successful queue read. Start again after that time to recheck the same assignment. Verified work returns the saved result without polling the queue or dispatching a worker.
+For a queue-gated sandbox, supply the approval file on every start. Before each new worker, including a handoff, the supervisor rechecks the original issue and its local approval. A removed approval or closed issue leaves the work on disk. A transient outage or throttle records a retry time in the checkpoint. GitHub reset and retry hints set a minimum wait. Consecutive transient failures increase the saved fallback delay until a successful queue read. The controller waits for a retry that fits within its current run budget, then rechecks the same assignment. A retry beyond that budget leaves a saved checkpoint for the next owner-started run. Verified work returns the saved result without polling the queue or dispatching a worker.
 
 ## Local verification and remaining checks
 

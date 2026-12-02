@@ -50,7 +50,13 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
     }
     const throttled = response.status === 429 || (response.status === 403 &&
       (exhausted || Number.isSafeInteger(retrySeconds) || secondary));
-    if (!throttled) return { status: 'http_' + response.status, assignments: [] };
+    if (!throttled) {
+      const transient = [500, 502, 503, 504].includes(response.status) && Number.isSafeInteger(retrySeconds);
+      return {
+        status: 'http_' + response.status, assignments: [],
+        ...(transient && { retryAfterSeconds: retrySeconds }),
+      };
+    }
 
     const resetValue = response.headers.get('x-ratelimit-reset');
     const resetAt = exhausted && resetValue && /^\d+$/.test(resetValue) ? Number(resetValue) : NaN;
