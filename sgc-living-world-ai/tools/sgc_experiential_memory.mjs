@@ -106,6 +106,12 @@ export function learnedGoalUtility(memory, domain, goal) {
       if (Math.abs(value) > Math.abs(best)) best = value;
     }
   }
+  for (const skill of memory.skills) {
+    if (skill.sequence.includes(goal) || skill.sequence.includes('move_to') && (goal === 'patrol' || goal === 'search_building')) {
+      const value = skill.utility * skill.confidence;
+      if (Math.abs(value) > Math.abs(best)) best = value;
+    }
+  }
   return best;
 }
 

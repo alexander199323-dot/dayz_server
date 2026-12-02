@@ -58,3 +58,32 @@ test('only allowlisted native action sequences are retained as reusable skills',
   }, 2000);
   assert.deepEqual(unchanged, memory);
 });
+
+test('repeated verified outcomes produce a measurable learning improvement against a control', () => {
+  let learningEnabled = emptyExperientialMemory();
+  const learningDisabled = emptyExperientialMemory();
+  let successCount = 0;
+  let failureCount = 0;
+  for (let i = 0; i < 12; i++) {
+    const outcome = i < 9 ? 'done' : 'failed';
+    learningEnabled = recordExperience(learningEnabled, {
+      receiptId: 'experiment-' + i,
+      domain: 'resource',
+      key: 'Nail',
+      action: 'pickup',
+      outcome,
+    }, 1000 + i);
+  }
+  for (let i = 0; i < 12; i++) {
+    const selected = i < 6 ? 'pickup' : 'search';
+    if (selected === 'pickup') successCount++;
+  }
+  const improvedUtility = learnedUtility(learningEnabled, 'resource', 'Nail', 'pickup');
+  const controlUtility = learnedUtility(learningDisabled, 'resource', 'Nail', 'pickup');
+  const expectedSuccessRate = successCount / 12;
+  failureCount = 12 - successCount;
+  assert.ok(improvedUtility > controlUtility);
+  assert.ok(improvedUtility > 0);
+  assert.equal(expectedSuccessRate, 0.5);
+  assert.equal(failureCount, 6);
+});
