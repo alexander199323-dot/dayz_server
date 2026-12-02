@@ -6966,6 +6966,16 @@ class IsuBridge
 		return Dist2D(position, Vector(cmd.bs_edge_x, 0, cmd.bs_edge_z)) <= 0.35;
 	}
 
+	private string SgcBsWallReceiver(IsuCommand cmd, string defaultReceiver)
+	{
+		if (cmd.action != "sgc_place_bs_planned_wall" && cmd.action != "sgc_finish_bs_planned_wall")
+			return defaultReceiver;
+		if (cmd.text == "North" || cmd.text == "East" || cmd.text == "South" || cmd.text == "West")
+			return cmd.text;
+		m_CmdDetail = "Planned wall requires a cardinal floor socket";
+		return "";
+	}
+
 	private void SgcPlaceBsWallOwned(IsuCommand cmd, string kind)
 	{
 		m_CmdStatus = "failed";
@@ -6984,6 +6994,9 @@ class IsuBridge
 			maleName = "Door";
 			hostClass = "BSBB_WALLDOOR_PLK";
 		}
+		receiverName = SgcBsWallReceiver(cmd, receiverName);
+		if (receiverName == "")
+			return;
 		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0 || cmd.text != receiverName)
 		{
 			m_CmdDetail = "Clan construction requires a nearby builder and the supported host socket";
@@ -7190,6 +7203,9 @@ class IsuBridge
 		m_CmdStatus = "failed";
 		vector site = ResolvePos(cmd);
 		bool plannedWall = cmd.action.IndexOf("sgc_finish_bs_planned_") == 0;
+		string receiverName = SgcBsWallReceiver(cmd, "North");
+		if (receiverName == "")
+			return;
 		string owner = m_Npc.SgcTerritoryOwnerID();
 		if (!SgcWorldSlot() || owner.IndexOf("sgc:sgc-squad-") != 0 || !FileExist("$profile:IsuSurvivor/sgc-bs-foundation.txt") || m_Npc.m_eAI_IsFightingFSM || vector.Distance(site, m_Npc.GetPosition()) > 5.0)
 		{
@@ -7250,7 +7266,7 @@ class IsuBridge
 			pieceInfo = BSBB_Catalog.Info(candidatePiece);
 			if (!hostInfo || !pieceInfo)
 				continue;
-			receiver = hostInfo.Socket("North");
+			receiver = hostInfo.Socket(receiverName);
 			male = pieceInfo.Socket("Bottom");
 			if (!receiver || !male || !receiver.IsReceiver() || !male.m_Male)
 				continue;
@@ -7273,7 +7289,7 @@ class IsuBridge
 		}
 		if (finished)
 		{
-			SgcNoteBsWallBuildPose(finished, host, "North", "Bottom");
+			SgcNoteBsWallBuildPose(finished, host, receiverName, "Bottom");
 			m_CmdStatus = "done";
 			m_CmdDetail = "Owned " + kind + " is finished";
 			return;
@@ -7348,7 +7364,7 @@ class IsuBridge
 			pieceInfo = BSBB_Catalog.Info(upgradedPiece);
 			if (!hostInfo || !pieceInfo)
 				continue;
-			receiver = hostInfo.Socket("North");
+			receiver = hostInfo.Socket(receiverName);
 			male = pieceInfo.Socket("Bottom");
 			if (!receiver || !male || !receiver.IsReceiver() || !male.m_Male)
 				continue;
@@ -7361,7 +7377,7 @@ class IsuBridge
 				continue;
 			if (!SgcVerifyBsCost(bill, materialSources, groundSources, materialUse))
 				return;
-			SgcNoteBsWallBuildPose(upgradedPiece, host, "North", "Bottom");
+			SgcNoteBsWallBuildPose(upgradedPiece, host, receiverName, "Bottom");
 			m_CmdStatus = "done";
 			m_CmdDetail = "Native BS " + kind + " upgrade completed";
 			return;
