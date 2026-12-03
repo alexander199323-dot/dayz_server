@@ -41,6 +41,8 @@ $serverRoot = Split-Path -Parent $repo
 
 Check-only does not perform the production player query. An offline production process is reported as offline; no successful query is required to inspect configuration, model health, observer health, planner identity, or snapshot freshness. It does not start or stop anything.
 
+Bridge snapshots are read at most three times, 100 ms apart. Each attempt verifies the file did not change size or modification time during the read and that the parsed snapshot contains `npc`, `seq`, and `uptime`. A snapshot that remains incomplete or corrupt is reported as an error rather than treated as a successful read.
+
 The observer's planner metrics include `rosterRecovery` after the planner finishes a recovery pass. It records the bridge epoch, sample time and one outcome per managed roster slot. Compare its sample time and epoch to the server under review. The three anchors are outside this count.
 
 - `admitted` requires a current living spawned body. A restore also requires its matching successful receipt.

@@ -51,8 +51,8 @@ $reviewedHashes = @{
     StartDayZ = 'C4FAF749335AE7245DE9910DAD84B9412BE95BC3B307E59C182601E2F09B6057'
     ServerManager = 'C00938A05BF07EF4909BB843A70E5EEBD79E420E2AC5B469B881A323E557540E'
     ServerConfig = '67DCE1DF82DC0FE72F7DF54818C2D4BFAC0345A7E0324EDCBBF10906D1897C53'
-    InstalledPbo = '5D1D745A35B050A24D722AD9A5B464BFDF063D08DB156FDB44E3D40D52DDD62A'
-    PlannerManifest = 'D949C59C26721624F584D7E3A9C7976544A53240F0B53E2607BE3EEB5A3F9E7B'
+    InstalledPbo = '2B7B850BFAF4F8E432BBC06E64E434A0AE8638E934788850E68A7EE8D1F1BE7B'
+    PlannerManifest = 'AE73E60E0B6EBC5426F8F3950A552ECA018C28DD395D2ADBE8B474786F793D72'
 }
 $slots = @('viktor', 'birgit', 'hanna') + @(1..27 | ForEach-Object { 'sgcworld{0:D2}' -f $_ })
 
@@ -253,13 +253,31 @@ function Get-PrimaryModelStatus($Routes) {
 
 function Get-BridgeState([string]$Slot) {
     $path = Join-Path $profileRoot ('state_' + $Slot + '.json')
-    if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
-        return $null
-    }
-    $file = Get-Item -LiteralPath $path
-    $snapshot = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($null -eq $snapshot.npc -or $null -eq $snapshot.seq -or $null -eq $snapshot.uptime) {
-        throw "Incomplete bridge snapshot for $Slot."
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
+            if ($attempt -eq 2) {
+                return $null
+            }
+            Start-Sleep -Milliseconds 100
+            continue
+        }
+        try {
+            $file = Get-Item -LiteralPath $path
+            $snapshot = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+            $afterRead = Get-Item -LiteralPath $path
+            if ($file.Length -ne $afterRead.Length -or $file.LastWriteTimeUtc -ne $afterRead.LastWriteTimeUtc) {
+                throw 'The bridge snapshot changed during the read.'
+            }
+            if ($null -eq $snapshot.npc -or $null -eq $snapshot.seq -or $null -eq $snapshot.uptime) {
+                throw 'The bridge snapshot is incomplete.'
+            }
+            break
+        } catch {
+            if ($attempt -eq 2) {
+                throw "Incomplete bridge snapshot for $Slot after 3 reads: $($_.Exception.Message)"
+            }
+            Start-Sleep -Milliseconds 100
+        }
     }
     return [pscustomobject]@{
         Slot = $Slot

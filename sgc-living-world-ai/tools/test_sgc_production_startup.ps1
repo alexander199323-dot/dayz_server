@@ -28,6 +28,44 @@ $summaryFunction = $controllerAst.Find({
 }, $false)
 if (!$summaryFunction) { throw 'Snapshot lifecycle summary is missing.' }
 . ([scriptblock]::Create($summaryFunction.Extent.Text))
+$bridgeStateFunction = $controllerAst.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-BridgeState'
+}, $false)
+if (!$bridgeStateFunction) { throw 'Bridge snapshot reader is missing.' }
+& {
+    param($definition)
+    . ([scriptblock]::Create($definition))
+    $profileRoot = 'fixture'
+    $script:bridgeReadCount = 0
+    $script:bridgeReadMode = 'Transient'
+    $script:bridgeWriteTime = [datetime]::UtcNow
+    $script:validBridgeSnapshot = '{"npc":{"name":"Fixture","alive":true,"spawned":true,"health":100,"sgc_lod_tier":1,"sgc_lod_virtual_candidate":false},"seq":7,"uptime":20,"command":{"action":"move_to","status":"done"}}'
+    function Test-Path { param($LiteralPath, $PathType) return $true }
+    function Get-Item { param($LiteralPath) return [pscustomobject]@{ Length = 128; LastWriteTimeUtc = $script:bridgeWriteTime } }
+    function Get-Content {
+        param($LiteralPath, [switch]$Raw, $Encoding)
+        $script:bridgeReadCount++
+        if ($script:bridgeReadMode -eq 'Persistent' -or $script:bridgeReadCount -eq 1) { return '{' }
+        return $script:validBridgeSnapshot
+    }
+    function Start-Sleep { param($Milliseconds) }
+    $recovered = Get-BridgeState 'fixture'
+    if ($recovered.Name -ne 'Fixture' -or $script:bridgeReadCount -ne 2) {
+        throw 'A transient partial bridge write was not retried successfully.'
+    }
+    $script:bridgeReadCount = 0
+    $script:bridgeReadMode = 'Persistent'
+    $failure = $null
+    try {
+        $null = Get-BridgeState 'fixture'
+    } catch {
+        $failure = $_.Exception.Message
+    }
+    if ($script:bridgeReadCount -ne 3 -or $failure -notmatch 'Incomplete bridge snapshot for fixture after 3 reads') {
+        throw 'A persistent partial bridge write did not fail explicitly after bounded retries.'
+    }
+} $bridgeStateFunction.Extent.Text
 $boot = [datetime]::new(2026, 11, 29, 16, 0, 0, [DateTimeKind]::Utc)
 $snapshots = @(
     [pscustomobject]@{ WrittenUtc=$boot.AddSeconds(-1); AgeSeconds=12; Alive=$false; Spawned=$true },
