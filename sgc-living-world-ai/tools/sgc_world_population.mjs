@@ -1390,6 +1390,7 @@ async function respawnIfDead(agent, serverEpoch) {
 }
 
 async function replaceRecordedDeath(agent, entry, serverEpoch) {
+  if (!currentSurvivorDeath(entry, serverEpoch)) return false;
   const npc = entry?.snapshot?.npc;
   if (!npc || !npc.spawned || (npc.alive !== false && npc.alive !== 0) || npc.health !== 0) return false;
   const point = nextSpawnPoint();

@@ -611,15 +611,6 @@ test('the target-30 planner restores eligible saves and accounts for every held 
         await unlink(mailbox);
         continue;
       }
-      if (slot === 'sgcworld24') {
-        assert.equal(command.action, 'spawn');
-        assert.equal(command.text, 'Saved sgcworld24');
-        const state = snapshot(slot);
-        current.set(slot, { ...state, npc: { ...state.npc, name: command.text, sgc_team: command.target, sgc_faction: command.faction },
-          command: { ...command, status: 'done' } });
-        await unlink(mailbox);
-        continue;
-      }
       assert.ok(canRestore.has(slot) && !restored.has(slot), 'Unexpected second or held-slot command for ' + slot);
       assert.equal(command.action, 'sgc_restore_survivor');
       const state = prior.get(slot);
@@ -643,15 +634,17 @@ test('the target-30 planner restores eligible saves and accounts for every held 
   }
   assert.deepEqual(restored, canRestore, log);
   assert.equal(newAdmission, true, log);
+  assert.equal(await readMailbox(join(bridge, 'commands_sgcworld24.json')), null, 'A historical death must not be replaced from an old snapshot.');
   assert.equal(recovery?.slots, 27, log);
   assert.equal(recovery.probationCohorts, 5, 'The final held-only cohort must not delay the active roster.');
   assert.deepEqual(recovery.counts, {
-    admitted: 19,
+    admitted: 18,
     strategic_memory_unreadable: 2,
     restore_review_required: 2,
     restore_refused: 1,
     restore_pending: 1,
     archive_unusable: 1,
+    recorded_death_review: 1,
     snapshot_unreadable: 1,
   });
   for (const slot of guarded) {

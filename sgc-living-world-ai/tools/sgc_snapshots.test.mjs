@@ -34,9 +34,10 @@ test('preserves a recorded death and reconciles existing restore receipts', () =
   const entry = (npc, status) => ({ snapshot: { npc, command: {
     action: 'sgc_restore_survivor', status,
   } } });
-  const dead = entry({ spawned: 1, alive: 0 }, 'done');
+  const dead = entry({ spawned: 1, alive: 0, health: 0 }, 'done');
   assert.equal(rosterRecoveryHold(dead, 'current'), 'recorded_death_review');
   assert.equal(rosterRecoveryHold(dead, 'previous'), 'recorded_death_review');
+  assert.equal(rosterRecoveryHold(entry({ spawned: 1, alive: 0, health: 1 }, 'done'), 'current'), 'snapshot_unconfirmed');
   assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'failed'), 'current'), 'restore_refused');
   assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'running'), 'current'), 'restore_pending');
   assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'done'), 'current'), 'restore_body_unconfirmed');

@@ -22,7 +22,10 @@ export function rosterRecoveryHold(entry, slotState) {
   if (slotState === 'hold') return entry === undefined ? 'snapshot_unreadable' : 'snapshot_unconfirmed';
   if (slotState === 'missing') return null;
   const { npc, command } = entry.snapshot;
-  if (npc.spawned && !npc.alive) return 'recorded_death_review';
+  if (npc.spawned && !npc.alive) {
+    if (slotState !== 'current') return 'recorded_death_review';
+    return npc.health === 0 ? 'recorded_death_review' : 'snapshot_unconfirmed';
+  }
   if (slotState === 'current' && npc.alive && !npc.spawned) return 'snapshot_unconfirmed';
   if (slotState !== 'current' || (npc.spawned && npc.alive) || command?.action !== 'sgc_restore_survivor') {
     return null;
