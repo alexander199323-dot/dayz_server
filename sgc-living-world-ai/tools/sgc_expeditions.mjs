@@ -88,8 +88,10 @@ export function constructionRouteWaypoint(origin, destination, avoidance, now, r
   if (remaining <= 1) return { x: destination.x, y: 0, z: destination.z };
   const directionX = dx / remaining;
   const directionZ = dz / remaining;
+  const recoveryOffset = Math.min(range * 0.45, Math.max(18, remaining * 0.75));
   const offsets = [0, 0.12, -0.12, 0.24, -0.24, 0.44, -0.44]
     .map(ratio => Math.sign(ratio) * Math.min(range * 0.45, remaining * Math.abs(ratio)));
+  offsets.push(recoveryOffset, -recoveryOffset);
   for (const offset of offsets) {
     const leg = Math.min(remaining, Math.sqrt(Math.max(0, range * range - offset * offset)));
     const waypoint = {

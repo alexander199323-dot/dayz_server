@@ -110,6 +110,25 @@ test('construction approaches use bounded legs and choose a different waypoint a
     < Math.hypot(destination.x - first.x, destination.z - first.z));
 });
 
+test('short stalled construction approaches retain a waypoint outside the failure exclusion', () => {
+  for (const remaining of [15.8355, 5]) {
+    const start = { x: 100, z: 200 };
+    const destination = { x: start.x + remaining, z: start.z };
+    const first = constructionRouteWaypoint(start, destination, [], 1000);
+    const failed = rememberWaypointFailure([], start, first, '45s ohne Fortschritt, dist=15.8355', undefined, 1000);
+    const retry = constructionRouteWaypoint(start, destination, failed, 1100);
+
+    assert.ok(retry, `a ${remaining} m stalled approach should have a recovery waypoint`);
+    assert.ok(Math.hypot(retry.x - first.x, retry.z - first.z) > 9);
+    assert.ok(Math.hypot(retry.x - start.x, retry.z - start.z) <= 750);
+
+    const failedRetry = rememberWaypointFailure(failed, start, retry, '45s ohne Fortschritt, dist=18', undefined, 1100);
+    const secondRetry = constructionRouteWaypoint(start, destination, failedRetry, 1200);
+    assert.ok(secondRetry, `a ${remaining} m approach should still have a second recovery waypoint`);
+    assert.ok(Math.hypot(secondRetry.x - retry.x, secondRetry.z - retry.z) > 9);
+  }
+});
+
 test('recoverable movement failures do not consume the settlement goal budget', () => {
   assert.equal(shouldCountGoalPlanFailure('move_to', 'No dry, clear ground near the planned waypoint'), false);
   assert.equal(shouldCountGoalPlanFailure('move_to', '45s ohne Fortschritt, dist=750'), false);
