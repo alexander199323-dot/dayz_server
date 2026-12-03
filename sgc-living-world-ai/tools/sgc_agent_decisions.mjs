@@ -10,13 +10,22 @@ export function weaponReloadInventoryKey(inventory) {
     .filter(item => item && (['firearm', 'ammo', 'magazine'].includes(item.kind)
       || /^(ammo_|mag_)|_ammo_/i.test(item.classname ?? '')))
     .map(item => [item.kind ?? '', item.classname ?? '',
-      Number.isFinite(item.quantity) ? item.quantity : null, Number.isFinite(item.health) ? item.health : null]);
+      Number.isFinite(item.quantity) ? item.quantity : null, Number.isFinite(item.health) ? item.health : null,
+      item.parent ?? '']);
   return JSON.stringify(items.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
 }
 
 export function hasReloadableAmmunition(inventory) {
   return (Array.isArray(inventory) ? inventory : []).some(item => item && item.quantity > 0
+    && item.parent === ''
     && (['ammo', 'magazine'].includes(item.kind) || /^(ammo_|mag_)|_ammo_/i.test(item.classname ?? '')));
+}
+
+export function findLooseMagazineForUnload(inventory, failedLoot, now) {
+  if (!Array.isArray(inventory) || !Number.isFinite(now)) return null;
+  return inventory.find(item => item && /^mag_/i.test(item.classname ?? '')
+    && item.parent === '' && item.quantity > 0 && item.health > 0
+    && now >= (failedLoot?.get(item.classname) ?? 0)) ?? null;
 }
 
 export function canRetryWeaponReload(inventory, failure, now) {

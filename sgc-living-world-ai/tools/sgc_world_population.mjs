@@ -1,9 +1,9 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { loadTraderDirectory, sellersFor } from './sgc_trader_directory.mjs';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { canRetryWeaponReload, dressingPickup, hasReloadableAmmunition, hasUsableDressing, modelDecisionKey, projectWorkInterval,
-  provisionNeed, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow, spareRagRecipe, survivalGoal,
-  survivalResponse, terminalReceipt, weaponReloadInventoryKey }
+import { canRetryWeaponReload, dressingPickup, findLooseMagazineForUnload, hasReloadableAmmunition, hasUsableDressing,
+  modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, shouldConsultModel,
+  summarizePlannerWindow, spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
 import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   shouldCountGoalPlanFailure, sharedExpeditionRouteWarnings, waypointAvailable }
@@ -674,8 +674,7 @@ async function act(agent, activeMembers = []) {
   const ammo = firearms.length
     && withinReach.find(entity => ['ammo', 'magazine'].includes(entity.item_kind));
   const attachment = firearms.length && withinReach.find(entity => entity.item_kind === 'attachment');
-  const spareMagazine = firearms.length && inventory.find(held => /^mag_/i.test(held.classname) && held.quantity > 0
-    && Date.now() >= (agent.failedLoot?.get(held.classname) ?? 0));
+  const spareMagazine = firearms.length && findLooseMagazineForUnload(inventory, agent.failedLoot, Date.now());
   function improvesClothing(candidate) {
     if (!candidate.slot || !['Body', 'Legs', 'Feet', 'Headgear', 'Gloves', 'Vest', 'Back'].includes(candidate.slot)) return false;
     const worn = inventory.find(item => item.worn && item.slot === candidate.slot);

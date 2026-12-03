@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { canRetryWeaponReload, dressingPickup, hasReloadableAmmunition, modelDecisionKey, projectWorkInterval, provisionSupplies,
-  rankGoals, shouldConsultModel, summarizePlannerWindow, survivalGoal, survivalResponse, terminalReceipt, weaponReloadInventoryKey }
+import { canRetryWeaponReload, dressingPickup, findLooseMagazineForUnload, hasReloadableAmmunition, modelDecisionKey,
+  projectWorkInterval, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow, survivalGoal, survivalResponse,
+  terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
 import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   sharedExpeditionRouteWarnings, waypointAvailable }
@@ -24,18 +25,37 @@ function expeditionMove(id, site, searchKey, status, detail = '') {
 test('a failed reload waits for changed firearm/ammo inventory or its bounded retry deadline', () => {
   const inventory = [
     { kind: 'firearm', classname: 'Mosin9130', quantity: 0, health: 80 },
-    { kind: 'magazine', classname: 'My_DF_Weapons_Ammo_556x45_FMJ', quantity: 5, health: 100 },
+    { kind: 'magazine', classname: 'My_DF_Weapons_Ammo_556x45_FMJ', quantity: 5, health: 100, parent: '' },
     { kind: 'food', classname: 'Apple', quantity: 1, health: 100 },
   ];
   const failure = { inventoryKey: weaponReloadInventoryKey(inventory), retryAt: 5000 };
 
   assert.equal(weaponReloadInventoryKey([...inventory].reverse()), failure.inventoryKey);
   assert.equal(hasReloadableAmmunition(inventory), true);
-  assert.equal(hasReloadableAmmunition([{ kind: 'magazine', classname: 'EmptyMag', quantity: 0 }]), false);
+  assert.equal(hasReloadableAmmunition([{ kind: 'magazine', classname: 'EmptyMag', quantity: 0, parent: '' }]), false);
+  const attachedMag = { kind: 'ammo', classname: 'Mag_P1_8Rnd', quantity: 1, health: 90, parent: 'P1' };
+  assert.equal(hasReloadableAmmunition([attachedMag]), false);
+  assert.notEqual(weaponReloadInventoryKey([attachedMag]), weaponReloadInventoryKey([{ ...attachedMag, parent: '' }]));
   assert.equal(canRetryWeaponReload([...inventory, { kind: 'food', classname: 'Pear', quantity: 1, health: 100 }], failure, 4999), false);
   assert.equal(canRetryWeaponReload(inventory.map(item => item.classname.startsWith('My_DF_Weapons_Ammo')
     ? { ...item, quantity: item.quantity + 1 } : item), failure, 4999), true);
   assert.equal(canRetryWeaponReload(inventory, failure, 5000), true);
+});
+
+test('magazine recovery chooses only loose, healthy, nonempty magazines outside their failure cooldown', () => {
+  const attached = { classname: 'Mag_P1_8Rnd', quantity: 1, health: 90, parent: 'P1' };
+  const empty = { classname: 'Mag_Ruger1022_15Rnd', quantity: 0, health: 70, parent: '' };
+  const ruined = { classname: 'Mag_Glock_15Rnd', quantity: 4, health: 0, parent: '' };
+  const unknownParent = { classname: 'Mag_Unknown_10Rnd', quantity: 2, health: 80 };
+  const loose = { classname: 'Mag_AK74_30Rnd', quantity: 2, health: 80, parent: '' };
+  const next = { classname: 'Mag_M4_30Rnd', quantity: 3, health: 80, parent: '' };
+  const inventory = [attached, empty, ruined, unknownParent, loose, next];
+  const failedLoot = new Map([[loose.classname, 6000]]);
+
+  assert.equal(findLooseMagazineForUnload(inventory, failedLoot, 5999), next);
+  assert.equal(findLooseMagazineForUnload(inventory, failedLoot, 6000), loose);
+  assert.equal(findLooseMagazineForUnload([unknownParent], new Map(), 5000), null);
+  assert.equal(findLooseMagazineForUnload([attached, empty, ruined], new Map(), 5000), null);
 });
 
 test('verified expedition experience favors a nearby proven route and yields to newer evidence or avoidance', () => {
