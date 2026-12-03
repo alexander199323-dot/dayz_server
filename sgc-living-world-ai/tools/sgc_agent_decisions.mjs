@@ -5,6 +5,26 @@ export function terminalReceipt(pending, command) {
   return { id: pending.id, goal: pending.goal, status: command.status, detail: command.detail ?? '' };
 }
 
+export function weaponReloadInventoryKey(inventory) {
+  const items = (Array.isArray(inventory) ? inventory : [])
+    .filter(item => item && (['firearm', 'ammo', 'magazine'].includes(item.kind)
+      || /^(ammo_|mag_)|_ammo_/i.test(item.classname ?? '')))
+    .map(item => [item.kind ?? '', item.classname ?? '',
+      Number.isFinite(item.quantity) ? item.quantity : null, Number.isFinite(item.health) ? item.health : null]);
+  return JSON.stringify(items.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
+}
+
+export function hasReloadableAmmunition(inventory) {
+  return (Array.isArray(inventory) ? inventory : []).some(item => item && item.quantity > 0
+    && (['ammo', 'magazine'].includes(item.kind) || /^(ammo_|mag_)|_ammo_/i.test(item.classname ?? '')));
+}
+
+export function canRetryWeaponReload(inventory, failure, now) {
+  if (!Number.isFinite(now)) return false;
+  const inventoryKey = weaponReloadInventoryKey(inventory);
+  return failure?.inventoryKey !== inventoryKey || !Number.isFinite(failure.retryAt) || now >= failure.retryAt;
+}
+
 export function provisionNeed(npc) {
   if (npc.water < 1800) return 'thirst';
   if (npc.energy < 1800) return 'hunger';

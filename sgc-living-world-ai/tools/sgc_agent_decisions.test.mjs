@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { dressingPickup, modelDecisionKey, projectWorkInterval, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow,
-  survivalGoal, survivalResponse, terminalReceipt }
+import { canRetryWeaponReload, dressingPickup, hasReloadableAmmunition, modelDecisionKey, projectWorkInterval, provisionSupplies,
+  rankGoals, shouldConsultModel, summarizePlannerWindow, survivalGoal, survivalResponse, terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
 import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   sharedExpeditionRouteWarnings, waypointAvailable }
@@ -20,6 +20,23 @@ function expeditionMove(id, site, searchKey, status, detail = '') {
     npc: { alive: 1, spawned: 1, pos_x: site.x, pos_z: site.z },
   };
 }
+
+test('a failed reload waits for changed firearm/ammo inventory or its bounded retry deadline', () => {
+  const inventory = [
+    { kind: 'firearm', classname: 'Mosin9130', quantity: 0, health: 80 },
+    { kind: 'magazine', classname: 'My_DF_Weapons_Ammo_556x45_FMJ', quantity: 5, health: 100 },
+    { kind: 'food', classname: 'Apple', quantity: 1, health: 100 },
+  ];
+  const failure = { inventoryKey: weaponReloadInventoryKey(inventory), retryAt: 5000 };
+
+  assert.equal(weaponReloadInventoryKey([...inventory].reverse()), failure.inventoryKey);
+  assert.equal(hasReloadableAmmunition(inventory), true);
+  assert.equal(hasReloadableAmmunition([{ kind: 'magazine', classname: 'EmptyMag', quantity: 0 }]), false);
+  assert.equal(canRetryWeaponReload([...inventory, { kind: 'food', classname: 'Pear', quantity: 1, health: 100 }], failure, 4999), false);
+  assert.equal(canRetryWeaponReload(inventory.map(item => item.classname.startsWith('My_DF_Weapons_Ammo')
+    ? { ...item, quantity: item.quantity + 1 } : item), failure, 4999), true);
+  assert.equal(canRetryWeaponReload(inventory, failure, 5000), true);
+});
 
 test('verified expedition experience favors a nearby proven route and yields to newer evidence or avoidance', () => {
   const origin = { x: 0, z: 0 };

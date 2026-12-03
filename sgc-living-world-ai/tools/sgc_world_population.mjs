@@ -1,8 +1,9 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { loadTraderDirectory, sellersFor } from './sgc_trader_directory.mjs';
 import { agentProfile } from './sgc_agent_profiles.mjs';
-import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow,
-  spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt }
+import { canRetryWeaponReload, dressingPickup, hasReloadableAmmunition, hasUsableDressing, modelDecisionKey, projectWorkInterval,
+  provisionNeed, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow, spareRagRecipe, survivalGoal,
+  survivalResponse, terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
 import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   shouldCountGoalPlanFailure, sharedExpeditionRouteWarnings, waypointAvailable }
@@ -573,6 +574,17 @@ async function act(agent, activeMembers = []) {
       agent.goalPlan.blockedStep = { goal: receipt.goal, x: agent.pending.site?.x, z: agent.pending.site?.z,
         until: Date.now() + (6 - agent.personality.identity.riskTolerance) * 30000, detail: receipt.detail };
     }
+    if (receipt.goal === 'reload_weapon') {
+      if (receipt.status === 'done') {
+        agent.failedReload = null;
+      } else if (receipt.detail.includes('laedt gerade selbst nach')) {
+        agent.nextReloadAt = Date.now() + 3000;
+        agent.failedReload = null;
+      } else {
+        agent.failedReload = { inventoryKey: weaponReloadInventoryKey(latest.snapshot.inventory),
+          retryAt: Date.now() + 5 * 60 * 1000 };
+      }
+    }
     if (receipt.status === 'failed') {
       if (agent.pending.survivalKey) {
         agent.survivalRetries ??= new Map();
@@ -705,7 +717,8 @@ async function act(agent, activeMembers = []) {
   if (survival?.action) actions.set(survival.goal, survival.action);
   if (Date.now() >= (agent.nextReloadAt ?? 0)
     && firearms.some(held => held.quantity < 6)
-    && inventory.some(held => /^ammo_/i.test(held.classname) && held.quantity > 0)) {
+    && hasReloadableAmmunition(inventory)
+    && canRetryWeaponReload(inventory, agent.failedReload, Date.now())) {
     actions.set('reload_weapon', { action: 'reload' });
   }
   if (agent.returning && !survival) {
