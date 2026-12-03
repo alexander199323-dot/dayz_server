@@ -4,7 +4,8 @@ import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker,
   nextSettlementMaterials, planClanHandoff, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settlementOverview, settleConstructionStep, settleHandoffApproach,
-  floorSupplyInventory, planSiteSupply, settlementFoundationSite, settlementStage, starterBoxEnclosure, verifyMaterialHandoff } from './sgc_settlements.mjs';
+  floorSupplyInventory, planSiteSupply, settlementAdditionalTarget, settlementAttachmentFields,
+  settlementFoundationSite, settlementStage, settlementWallTarget, starterBoxEnclosure, verifyMaterialHandoff } from './sgc_settlements.mjs';
 
 test('a complete frame bill still stages carried planks to free the blueprint hand', () => {
   const site = { x: 10, z: 20 };
@@ -17,6 +18,9 @@ test('a complete frame bill still stages carried planks to free the blueprint ha
   assert.deepEqual(planSiteSupply(bill, [{ ...planks, in_hands: 0 }], [nails], site, stand, 2.5), { needed: [], haul: null });
   assert.deepEqual(planSiteSupply(bill, [planks], [{ ...nails, kind: 'item' }], site, stand, 2.5),
     { needed: [bill[1]], haul: planks });
+  const roofBill = [{ ClassName: 'BurlapSack', Amount: 2 }];
+  const sacks = [{ classname: 'BurlapSack', quantity: 0, health: 50 }, { classname: 'BurlapSack', quantity: 0, health: 50 }];
+  assert.deepEqual(planSiteSupply(roofBill, sacks, [], site, stand, 2.5), { needed: [], haul: null });
 });
 
 test('floor supply estimates count only tagged material at the planned tile and within native pickup reach', () => {
@@ -83,10 +87,11 @@ test('starter box reserves one perimeter doorway, four supported roof panels and
   })) };
   const plan = starterBoxEnclosure(layout);
   const sides = plan.perimeter.map(edge => edge.id);
-  assert.deepEqual(sides, ['tile-1:South', 'tile-1:West', 'tile-2:South', 'tile-2:East',
-    'tile-3:North', 'tile-3:West', 'tile-4:North', 'tile-4:East']);
+  assert.deepEqual(sides, ['tile-1:North', 'tile-1:East', 'tile-2:North', 'tile-2:West',
+    'tile-3:South', 'tile-3:East', 'tile-4:South', 'tile-4:West']);
+  assert.ok(plan.perimeter.every(edge => [98, 106].includes(edge.x) || [198, 206].includes(edge.z)));
   assert.equal(plan.perimeter.filter(edge => edge.finishedClass === 'BSBB_WALL4_PLK').length, 7);
-  assert.deepEqual(plan.door, { host: 'tile-3:North', receiver: 'Door', male: 'Door', finishedClass: 'BSBB_DOOR1_T1' });
+  assert.deepEqual(plan.door, { host: 'tile-1:North', receiver: 'Door', male: 'Door', finishedClass: 'BSBB_DOOR1_T1' });
   assert.equal(plan.perimeter.find(edge => edge.id === plan.door.host).finishedClass, 'BSBB_WALLDOOR_PLK');
   assert.equal(plan.roof.length, 4);
   for (const panel of plan.roof) {
@@ -97,6 +102,109 @@ test('starter box reserves one perimeter doorway, four supported roof panels and
   const invalid = structuredClone(layout);
   invalid.nodes[3].site.x += 1;
   assert.equal(starterBoxEnclosure(invalid), null);
+});
+
+test('starter box construction advances only from matching native attachment receipts', () => {
+  const floors = Array.from({ length: 4 }, (_, index) => {
+    const site = { x: 100 + (index % 2) * 4, z: 200 + Math.floor(index / 2) * 4 };
+    return { id: 'deck-' + index, ...site, kind: 'floor', nativePose: { ...site, y: 2, classname: 'BSBB_FOUND4_T1' } };
+  });
+  const layout = { template: 'bs-found4-2x2', nodes: floors.map((floor, index) => ({
+    id: 'tile-' + (index + 1), state: 'completed', floorReceipt: floor.id, site: { x: floor.x, z: floor.z },
+  })) };
+  layout.enclosure = starterBoxEnclosure(layout);
+  const poseFor = ({ host, edge, receiver, male, roofHeight, roofSupport }, classname) => ({
+    classname, x: edge.x, y: roofHeight ?? 2, z: edge.z, terrain_min_y: 1, terrain_max_y: 2,
+    host_classname: host.nativePose.classname, host_x: host.x, host_y: host.nativePose.y, host_z: host.z,
+    host_receiver: receiver, host_male: male,
+    ...(roofSupport && { roof_support: { classname: roofSupport.nativePose.classname, receiver: 'Top', male: roofSupport.male,
+      x: roofSupport.x, y: roofSupport.nativePose.y, z: roofSupport.z } }),
+  });
+  let project = { layout, members: ['builder'], freeBuild: true,
+    completed: floors.flatMap(floor => [{ ...floor, kind: 'frame', id: 'frame-' + floor.id }, floor]) };
+  const progress = () => constructionProgress(project);
+  const firstWall = settlementWallTarget(layout, progress(), 'wallFrames');
+  assert.equal(settlementAdditionalTarget(layout, progress(), 'doorwayFrames'), null);
+  project.completed.push({ kind: 'wall', id: 'legacy-wall', x: 100, z: 200,
+    nativePose: { ...poseFor(firstWall, 'BSBB_WALL4_PLK'), host_x: 100, x: 100 } });
+  assert.equal(settlementAdditionalTarget(layout, progress(), 'doorwayFrames'), null);
+  project.completed.push({ kind: 'wall', id: 'outside-wall', x: firstWall.host.x, z: firstWall.host.z,
+    nativePose: poseFor(firstWall, 'BSBB_WALL4_PLK') });
+
+  const currentStage = () => settlementStage({ frames: 4, floors: 4, wallFrames: 1, walls: 1 }, true, true, layout, progress());
+  const bills = { doorwayFrames: [{ ClassName: 'WoodenPlank', Amount: 3 }, { ClassName: 'Nail', Amount: 6 }],
+    doorways: [{ ClassName: 'WoodenPlank', Amount: 13 }, { ClassName: 'Nail', Amount: 36 }, { ClassName: 'MetalWire', Amount: 1 }],
+    doors: [{ ClassName: 'WoodenPlank', Amount: 8 }, { ClassName: 'Nail', Amount: 20 }, { ClassName: 'MetalWire', Amount: 1 }] };
+  function build(stage, work, bill) {
+    assert.equal(currentStage(), stage);
+    const id = work.edge.id + ':' + stage;
+    const request = { id, slot: 'builder', expectedMaterials: bill, step: {
+      kind: work.kind, action: work.action, x: work.host.x, y: work.host.nativePose.y, z: work.host.z,
+      receiver: work.receiver, male: work.male, ...settlementAttachmentFields(work),
+    } };
+    assert.equal(reserveConstructionStep(project, { ...request, expectedMaterials: [] }), project);
+    assert.equal(reserveConstructionStep(project, { ...request, step: { ...request.step, bs_edge_z: 202 } }), project);
+    const pending = JSON.parse(JSON.stringify(reserveConstructionStep(project, request)));
+    assert.equal(pending.pendingPlacement.id, id);
+    assert.equal(pending.pendingPlacement.step.edgeId, work.edge.id);
+    const command = { id, status: 'done', action: work.action, build_pose: poseFor(work, work.classname),
+      detail: work.detail ?? (work.kind === 'wall' ? 'Native BS wall upgrade completed'
+        : `Placed native ${work.classname} at <${work.edge.x}, ${work.roofHeight ?? 2}, ${work.edge.z}>`),
+      materials_used: bill.map(({ ClassName, Amount }) => ({ classname: ClassName, quantity: Amount, ground_quantity: Amount })),
+    };
+    assert.equal(settleConstructionStep(pending, { ...command, materials_used: command.materials_used.slice(1) }, 1)
+      .pendingPlacement.verification, 'required');
+    assert.equal(settleConstructionStep(pending, { ...command, build_pose: { ...command.build_pose, host_y: 5 } }, 1)
+      .pendingPlacement.verification, 'required');
+    if (work.roofSupport) {
+      assert.equal(reserveConstructionStep(project, { ...request, step: { ...request.step, bs_roof_other_x: -1 } }), project);
+      for (const wrong of [{ roof_support: null }, { y: 2 }, { roof_support: { ...command.build_pose.roof_support, male: 'Center' } }]) {
+        assert.equal(settleConstructionStep(pending, { ...command, build_pose: { ...command.build_pose, ...wrong } }, 1)
+          .pendingPlacement.verification, 'required');
+      }
+    }
+    project = settleConstructionStep(pending, command, 2);
+    assert.equal(project.pendingPlacement, null);
+    assert.equal(project.completed.at(-1).kind, work.kind);
+    assert.equal(project.completed.at(-1).edgeId, work.edge.id);
+    assert.equal(settleConstructionStep(project, command, 3), project);
+  }
+  for (const stage of Object.keys(bills)) {
+    const work = settlementAdditionalTarget(layout, progress(), stage);
+    assert.equal(work.edge.id, 'tile-1:North');
+    assert.equal(work.host.z, stage === 'doors' ? 198 : 200);
+    assert.equal(work.receiver, stage === 'doors' ? 'Door' : 'North');
+    build(stage, work, bills[stage]);
+  }
+  const remaining = ['tile-1:East', 'tile-2:West', 'tile-3:South', 'tile-3:East', 'tile-4:South', 'tile-4:West'];
+  for (const edgeId of remaining) {
+    assert.equal(settlementAdditionalTarget(layout, progress(), 'roofFrames'), null);
+    const frame = settlementWallTarget(layout, progress(), 'wallFrames');
+    assert.equal(frame.edge.id, edgeId);
+    build('wallFrames', frame, bills.doorwayFrames);
+    const wall = settlementWallTarget(layout, progress(), 'walls');
+    assert.equal(wall.edge.id, edgeId);
+    build('walls', wall, bills.doorways);
+  }
+  assert.deepEqual(progress().walls.filter(piece => piece.edgeId).map(piece => piece.edgeId), remaining);
+  assert.equal(progress().doors.length, 1);
+  assert.equal(settlementAdditionalTarget(layout, progress(), 'doors'), null);
+  const roofBill = [{ ClassName: 'WoodenPlank', Amount: 11 }, { ClassName: 'Nail', Amount: 26 }, { ClassName: 'BurlapSack', Amount: 2 }];
+  for (const [index, panel] of layout.enclosure.roof.entries()) {
+    const frame = settlementAdditionalTarget(layout, progress(), 'roofFrames');
+    assert.equal(frame.edge.id, panel.id);
+    assert.equal(frame.roofHeight, 5);
+    assert.equal(frame.roofSupport.nativePose.classname, index ? 'BSBB_WALL4_PLK' : 'BSBB_WALLDOOR_PLK');
+    build('roofFrames', frame, bills.doorwayFrames);
+    build('roofs', settlementAdditionalTarget(layout, progress(), 'roofs'), roofBill);
+  }
+  assert.equal(currentStage(), null);
+  assert.deepEqual(progress().roofs.map(piece => piece.edgeId), layout.enclosure.roof.map(panel => panel.id));
+  const saved = JSON.parse(JSON.stringify(project));
+  assert.equal(settlementStage({ frames: 4, floors: 4 }, true, true, saved.layout, constructionProgress(saved)), null);
+  const damagedEvidence = constructionProgress(saved);
+  damagedEvidence.floors = damagedEvidence.floors.slice(1);
+  assert.equal(settlementStage({ frames: 4, floors: 4 }, true, true, saved.layout, damagedEvidence), 'enclosure');
 });
 
 test('wall and window frame-to-PLK receipts require the native floor socket, pose and exact bills', () => {

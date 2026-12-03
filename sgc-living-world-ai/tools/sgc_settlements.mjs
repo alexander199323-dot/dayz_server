@@ -1,7 +1,26 @@
 function materialQuantity(item) {
-  if (item.classname === 'Paper' && item.quantity === 0) return 1;
+  if ((item.classname === 'Paper' || item.classname === 'BurlapSack') && item.quantity === 0) return 1;
   return Number.isFinite(item.quantity) ? Math.max(0, item.quantity) : 0;
 }
+
+export const starterBoxEntryStages = {
+  doorwayFrames: { kind: 'doorwayFrame', classname: 'BSBB_WALLDOOR_FR',
+    action: 'sgc_place_bs_planned_doorway', tool: 'BSBB_Blueprint', goal: 'place_clan_doorway', approach: 'approach_doorway' },
+  doorways: { kind: 'doorway', classname: 'BSBB_WALLDOOR_PLK',
+    action: 'sgc_finish_bs_planned_doorway', tool: 'Hammer', detail: 'Native BS doorway upgrade completed',
+    goal: 'finish_clan_doorway', approach: 'approach_doorway_finish' },
+  doors: { kind: 'door', classname: 'BSBB_DOOR1_T1', action: 'sgc_place_bs_planned_door', tool: 'BSBB_Blueprint',
+    goal: 'place_clan_door', approach: 'approach_door' },
+};
+export const starterBoxRoofStages = {
+  roofFrames: { kind: 'roofFrame', classname: 'BSBB_FLATROOF4_FR', action: 'sgc_place_bs_planned_roof',
+    tool: 'BSBB_Blueprint', goal: 'place_clan_roof', approach: 'approach_roof' },
+  roofs: { kind: 'roof', classname: 'BSBB_FLATROOF4_T1', action: 'sgc_finish_bs_planned_roof',
+    tool: 'Hammer', detail: 'Native BS roof upgrade completed', goal: 'finish_clan_roof', approach: 'approach_roof_finish' },
+};
+export const starterBoxAdditionalStages = { ...starterBoxEntryStages, ...starterBoxRoofStages };
+const plannedStageByKind = new Map(Object.entries(starterBoxAdditionalStages).map(([stage, item]) => [item.kind, stage]));
+const legacyAttachments = ['wallFrame', 'wall', 'windowFrame', 'window'];
 
 export function materialDeficits(requirements, inventory) {
   return Object.fromEntries(requirements.map(({ ClassName, Amount }) => {
@@ -34,9 +53,8 @@ export function settlementOverview(agents, costs = {}) {
       outstandingMaterialTypes: [...deficits].sort(),
       memberMaterials,
       potentialHandoffs: reports.flatMap(recipient => {
-        if (!['blueprint', 'headquarters', 'frames', 'floors', 'wallFrames', 'walls',
-          'windowFrames', 'windows'].includes(recipient.goalPlan.stage)) return [];
         const requirements = costs[recipient.goalPlan.stage] ?? [];
+        if (!requirements.length) return [];
         const missing = materialDeficits(requirements, recipient.inventory ?? []);
         return materialHandoffOffers(recipient, members, missing);
       }),
@@ -85,13 +103,19 @@ export function recordConstructionReceipt(project, pending, command, now) {
   if (!verifiedConstructionStep(step, command)) return project;
   const progress = constructionProgress(project);
   const pose = command.build_pose;
-  if (pose != null) {
+  const planned = plannedStageByKind.has(step.kind) || (project.layout?.enclosure && legacyAttachments.includes(step.kind));
+  const target = planned ? starterBoxWork(project.layout, progress) : null;
+  if (planned) {
+    if (!matchesPlannedRequest(step, target) || !pending.expectedMaterials?.length
+      || !matchesPlannedAttachment(pose, target, target.classname)) return project;
+  }
+  if (pose != null && !planned) {
     const expected = { headquarters: 'BSBB_HQ_T1', frame: 'BSBB_FOUND4_FR', floor: 'BSBB_FOUND4_T1',
       wallFrame: 'BSBB_WALL4_FR', wall: 'BSBB_WALL4_PLK',
       windowFrame: 'BSBB_WALLWIN_FR', window: 'BSBB_WALLWIN_PLK' }[step.kind];
     if (pose.classname !== expected || ![pose.x, pose.y, pose.z, pose.terrain_min_y, pose.terrain_max_y].every(Number.isFinite)
       || pose.terrain_min_y > pose.terrain_max_y) return project;
-    if (['wallFrame', 'wall', 'windowFrame', 'window'].includes(step.kind)) {
+    if (legacyAttachments.includes(step.kind)) {
       if (pose.host_classname !== 'BSBB_FOUND4_T1'
         || ![pose.host_x, pose.host_y, pose.host_z].every(Number.isFinite)
         || pose.host_receiver !== step.receiver || pose.host_male !== step.male
@@ -123,21 +147,22 @@ export function recordConstructionReceipt(project, pending, command, now) {
   } else if (step.kind === 'floor') {
     if (!groups.frame?.some(entry => entry.x === step.x && entry.z === step.z)
       || groups.floor?.some(entry => entry.x === step.x && entry.z === step.z)) return project;
-  } else if (step.kind === 'wallFrame') {
+  } else if (!planned && step.kind === 'wallFrame') {
     if (progress.frames.length < 4 || progress.floors.length < 4
       || !groups.floor?.some(sameSite) || count('wallFrame')) return project;
-  } else if (step.kind === 'wall') {
+  } else if (!planned && step.kind === 'wall') {
     if (!groups.wallFrame?.some(sameSite) || count('wall')) return project;
-  } else if (step.kind === 'windowFrame') {
+  } else if (!planned && step.kind === 'windowFrame') {
     if (!count('wall') || progress.floors.length < 4
       || !groups.floor?.some(sameSite) || count('windowFrame')) return project;
-  } else if (step.kind === 'window') {
+  } else if (!planned && step.kind === 'window') {
     if (!groups.windowFrame?.some(sameSite) || count('window')) return project;
-  } else {
+  } else if (!planned) {
     return project;
   }
   const next = { ...project, completed: [...project.completed, {
     kind: step.kind, x: step.x, z: step.z, id: command.id, slot: pending.slot, at: now, evidence: command.detail,
+    ...(target && { edgeId: target.edge.id }),
     ...(pose && { nativePose: { ...pose } }),
     ...(materials?.length ? { materialsUsed: materials.map(({ classname, quantity, ground_quantity }) =>
       ({ classname, quantity, fromGround: ground_quantity })) } : {}),
@@ -174,6 +199,12 @@ function validConstructionMaterialUse(materials, requirements) {
 
 function verifiedConstructionStep(step, command) {
   const detail = command.detail ?? '';
+  const entry = starterBoxAdditionalStages[plannedStageByKind.get(step.kind)];
+  if (entry) {
+    if (command.action !== entry.action) return false;
+    if (entry.detail) return detail === entry.detail;
+    return placedAtPose(detail, entry.classname, command.build_pose);
+  }
   if (step.kind === 'floor') {
     return command.action === 'sgc_finish_bs_floor'
       && ['Owned floor is finished', 'Native BS floor upgrade completed'].includes(detail);
@@ -181,7 +212,8 @@ function verifiedConstructionStep(step, command) {
   if (['wallFrame', 'wall', 'windowFrame', 'window'].includes(step.kind)) {
     const expected = { wallFrame: 'BSBB_WALL4_FR', wall: 'BSBB_WALL4_PLK',
       windowFrame: 'BSBB_WALLWIN_FR', window: 'BSBB_WALLWIN_PLK' }[step.kind];
-    const action = { wallFrame: 'sgc_place_bs_wall', wall: 'sgc_finish_bs_wall',
+    const action = { wallFrame: step.action === 'sgc_place_bs_planned_wall' ? step.action : 'sgc_place_bs_wall',
+      wall: step.action === 'sgc_finish_bs_planned_wall' ? step.action : 'sgc_finish_bs_wall',
       windowFrame: 'sgc_place_bs_window', window: 'sgc_finish_bs_window' }[step.kind];
     const pose = command.build_pose;
     const finish = step.kind === 'wall' || step.kind === 'window';
@@ -193,11 +225,7 @@ function verifiedConstructionStep(step, command) {
       || ![pose.x, pose.y, pose.z, pose.host_x, pose.host_y, pose.host_z].every(Number.isFinite)
       || Math.hypot(pose.host_x - step.x, pose.host_z - step.z) > 0.35) return false;
     if (finish) return true;
-    const prefix = 'Placed native ' + expected + ' at ';
-    const vector = /^<(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)>$/.exec(detail.slice(prefix.length));
-    const coords = vector?.slice(1).map(Number);
-    return coords && coords.every(Number.isFinite)
-      && Math.hypot(coords[0] - pose.x, coords[2] - pose.z) <= 0.35;
+    return placedAtPose(detail, expected, pose);
   }
   const headquarters = step.kind === 'headquarters';
   const expected = headquarters ? 'BSBB_HQ_T1' : 'BSBB_FOUND4_FR';
@@ -212,6 +240,15 @@ function verifiedConstructionStep(step, command) {
     && Math.hypot(coords[0] - step.x, coords[2] - step.z) <= 0.35;
 }
 
+function placedAtPose(detail, classname, pose) {
+  const prefix = 'Placed native ' + classname + ' at ';
+  if (!pose || !detail.startsWith(prefix)) return false;
+  const vector = /^<(-?[\d.]+),\s*(-?[\d.]+),\s*(-?[\d.]+)>$/.exec(detail.slice(prefix.length));
+  const coords = vector?.slice(1).map(Number);
+  return coords && coords.every(Number.isFinite)
+    && Math.hypot(coords[0] - pose.x, coords[2] - pose.z) <= 0.35;
+}
+
 export function constructionProgress(project) {
   const completed = project?.completed ?? [];
   const headquarters = completed.find(step => step.kind === 'headquarters') ?? null;
@@ -221,15 +258,25 @@ export function constructionProgress(project) {
   const walls = completed.filter(step => step.kind === 'wall');
   const windowFrames = completed.filter(step => step.kind === 'windowFrame');
   const windows = completed.filter(step => step.kind === 'window');
-  return { headquarters, frames, floors, wallFrames, walls, windowFrames, windows };
+  const doorwayFrames = completed.filter(step => step.kind === 'doorwayFrame');
+  const doorways = completed.filter(step => step.kind === 'doorway');
+  const doors = completed.filter(step => step.kind === 'door');
+  const roofFrames = completed.filter(step => step.kind === 'roofFrame');
+  const roofs = completed.filter(step => step.kind === 'roof');
+  return { headquarters, frames, floors, wallFrames, walls, windowFrames, windows, doorwayFrames, doorways, doors,
+    roofFrames, roofs };
 }
 
 export function settlementStage({ headquarters, frames, floors, wallFrames = 0, walls = 0,
-  windowFrames = 0, windows = 0 }, blueprint, freeBuild) {
+  windowFrames = 0, windows = 0 }, blueprint, freeBuild, layout, progress) {
   if (!headquarters && !freeBuild) return blueprint ? 'headquarters' : 'blueprint';
   if (freeBuild && floors < frames) return 'floors';
   if (frames < 4) return freeBuild && !blueprint ? 'blueprint' : 'frames';
   if (floors < frames) return 'floors';
+  if (layout?.enclosure) {
+    const work = starterBoxWork(layout, progress);
+    return work ? work.stage : 'enclosure';
+  }
   if (wallFrames < 1) return 'wallFrames';
   if (walls < 1) return 'walls';
   if (windowFrames < 1) return 'windowFrames';
@@ -254,26 +301,29 @@ function foundationLayout(first, completed) {
 
 export function starterBoxEnclosure(layout) {
   if (layout?.template !== 'bs-found4-2x2' || !Array.isArray(layout.nodes) || layout.nodes.length !== 4) return null;
-  const tile = id => layout.nodes.find(node => node?.id === id);
-  const first = tile('tile-1')?.site;
-  if (!first || !Number.isFinite(first.x) || !Number.isFinite(first.z)) return null;
+  if (layout.nodes.some(node => !node?.id || ![node.site?.x, node.site?.z].every(Number.isFinite))
+    || new Set(layout.nodes.map(node => node.id)).size !== 4) return null;
+  const first = { x: Math.min(...layout.nodes.map(node => node.site.x)), z: Math.min(...layout.nodes.map(node => node.site.z)) };
+  const offsets = { North: [0, -2], East: [-2, 0], South: [0, 2], West: [2, 0] };
   const tiles = [
-    { id: 'tile-1', x: 0, z: 0, sides: ['South', 'West'] },
-    { id: 'tile-2', x: 4, z: 0, sides: ['South', 'East'] },
-    { id: 'tile-3', x: 0, z: 4, sides: ['North', 'West'] },
-    { id: 'tile-4', x: 4, z: 4, sides: ['North', 'East'] },
-  ];
-  if (tiles.some(({ id, x, z }) => {
-    const site = tile(id)?.site;
-    return site?.x !== first.x + x || site?.z !== first.z + z;
-  })) return null;
+    { x: 0, z: 0, sides: ['North', 'East'] },
+    { x: 4, z: 0, sides: ['North', 'West'] },
+    { x: 0, z: 4, sides: ['South', 'East'] },
+    { x: 4, z: 4, sides: ['South', 'West'] },
+  ].map(tile => ({
+    ...tile,
+    id: layout.nodes.find(node => node.site.x === first.x + tile.x && node.site.z === first.z + tile.z)?.id,
+  }));
+  if (tiles.some(tile => !tile.id)) return null;
 
-  const entry = 'tile-3:North';
-  const perimeter = tiles.flatMap(({ id, sides }) => sides.map(receiver => {
+  const entry = tiles[0].id + ':North';
+  const perimeter = tiles.flatMap(({ id, x, z, sides }) => sides.map(receiver => {
     const edge = id + ':' + receiver;
     const doorway = edge === entry;
+    const [dx, dz] = offsets[receiver];
     return {
-      id: edge, host: id, receiver, male: 'Bottom',
+      id: edge, host: id, receiver, male: 'Bottom', x: first.x + x + dx, z: first.z + z + dz,
+      outward: { x: dx / 2, z: dz / 2 },
       frameClass: doorway ? 'BSBB_WALLDOOR_FR' : 'BSBB_WALL4_FR',
       finishedClass: doorway ? 'BSBB_WALLDOOR_PLK' : 'BSBB_WALL4_PLK',
     };
@@ -283,12 +333,148 @@ export function starterBoxEnclosure(layout) {
     frameClass: 'BSBB_FLATROOF4_FR', finishedClass: 'BSBB_FLATROOF4_T1',
   }));
   return {
-    version: 1,
+    version: 2,
     perimeter,
     door: { host: entry, receiver: 'Door', male: 'Door', finishedClass: 'BSBB_DOOR1_T1' },
     roof,
-    cabinet: { tile: 'tile-2', finishedClass: 'BSBB_HQ_T1', optional: true },
+    cabinet: { tile: tiles[1].id, finishedClass: 'BSBB_HQ_T1', optional: true },
   };
+}
+
+export function settlementWallTarget(layout, progress, stage) {
+  const wall = stage === 'wallFrames' || stage === 'walls';
+  if (!layout?.enclosure) {
+    const host = progress.floors[wall ? 0 : 1];
+    return host ? { host, receiver: 'North', male: 'Bottom' } : null;
+  }
+  if (!wall) return null;
+  const target = starterBoxWork(layout, progress);
+  return target?.stage === stage ? target : null;
+}
+
+function starterBoxFloors(layout, progress) {
+  if (!progress?.floors) return null;
+  const floors = layout.nodes.map(tile => progress.floors.find(piece => tile.state === 'completed'
+    && tile.floorReceipt && piece.id === tile.floorReceipt && piece.x === tile.site.x && piece.z === tile.site.z
+    && piece.nativePose?.classname === 'BSBB_FOUND4_T1' && Number.isFinite(piece.nativePose.y)
+    && Math.hypot(piece.nativePose.x - tile.site.x, piece.nativePose.z - tile.site.z) <= 0.35));
+  if (floors.some(floor => !floor)) return null;
+  const heights = floors.map(floor => floor.nativePose.y);
+  return Math.max(...heights) - Math.min(...heights) <= 0.12
+    ? new Map(layout.nodes.map((tile, index) => [tile.id, floors[index]])) : null;
+}
+
+function matchesAttachment(pose, { host, edge, receiver, male }, classname) {
+  return pose?.classname === classname && pose.host_classname === host.nativePose.classname
+    && pose.host_receiver === receiver && pose.host_male === male
+    && [pose.x, pose.y, pose.z, pose.host_x, pose.host_y, pose.host_z, pose.terrain_min_y, pose.terrain_max_y].every(Number.isFinite)
+    && pose.terrain_min_y <= pose.terrain_max_y
+    && Math.hypot(pose.host_x - host.x, pose.host_z - host.z) <= 0.35
+    && Math.abs(pose.host_y - host.nativePose.y) <= 0.25
+    && Math.hypot(pose.x - edge.x, pose.z - edge.z) <= 0.35;
+}
+
+function matchingAttachment(records, target, classname) {
+  return records?.find(piece => (!piece.edgeId || piece.edgeId === target.edge.id)
+    && piece.x === target.host.x && piece.z === target.host.z && matchesPlannedAttachment(piece.nativePose, target, classname));
+}
+
+function matchesPlannedAttachment(pose, target, classname) {
+  if (!matchesAttachment(pose, target, classname)) return false;
+  if (!target.roofSupport) return true;
+  const actual = pose.roof_support;
+  const expected = target.roofSupport;
+  return Math.abs(pose.y - target.roofHeight) <= 0.25
+    && actual?.classname === expected.nativePose.classname && actual.receiver === 'Top' && actual.male === expected.male
+    && Math.hypot(actual.x - expected.x, actual.z - expected.z) <= 0.35
+    && Math.abs(actual.y - expected.nativePose.y) <= 0.25;
+}
+
+function starterBoxWork(layout, progress) {
+  if (!layout?.enclosure) return null;
+  const enclosure = starterBoxEnclosure(layout);
+  const floors = enclosure && starterBoxFloors(layout, progress);
+  if (!floors) return null;
+  const walls = enclosure.perimeter.filter(edge => edge.id !== enclosure.door.host);
+  const first = walls.find(edge => edge.receiver === 'North');
+  const wallWork = edge => {
+    const target = { host: floors.get(edge.host), edge, receiver: edge.receiver, male: edge.male };
+    if (matchingAttachment(progress.walls, target, edge.finishedClass)) return null;
+    return matchingAttachment(progress.wallFrames, target, edge.frameClass)
+      ? { ...target, kind: 'wall', stage: 'walls', classname: edge.finishedClass, action: 'sgc_finish_bs_planned_wall' }
+      : { ...target, kind: 'wallFrame', stage: 'wallFrames', classname: edge.frameClass, action: 'sgc_place_bs_planned_wall' };
+  };
+  const initial = wallWork(first);
+  if (initial) return initial;
+  const entry = starterBoxEntryWork(enclosure, floors, progress);
+  if (entry) return entry;
+  for (const edge of walls) {
+    if (edge === first) continue;
+    const work = wallWork(edge);
+    if (work) return work;
+  }
+  return starterBoxRoofWork(enclosure, floors, progress);
+}
+
+function starterBoxEntryWork(enclosure, floors, progress) {
+  const edge = enclosure.perimeter.find(piece => piece.id === enclosure.door.host);
+  const host = floors.get(edge.host);
+  const support = { host, edge, receiver: edge.receiver, male: edge.male };
+  if (!matchingAttachment(progress.doorwayFrames, support, edge.frameClass)) {
+    return { ...support, stage: 'doorwayFrames', ...starterBoxEntryStages.doorwayFrames };
+  }
+  const doorway = matchingAttachment(progress.doorways, support, edge.finishedClass);
+  if (!doorway) return { ...support, stage: 'doorways', ...starterBoxEntryStages.doorways };
+
+  const doorwayPose = doorway.nativePose;
+  const hinge = { host: { x: doorwayPose.x, z: doorwayPose.z, nativePose: doorwayPose }, edge,
+    receiver: enclosure.door.receiver, male: enclosure.door.male };
+  return matchingAttachment(progress.doors, hinge, enclosure.door.finishedClass)
+    ? null : { ...hinge, stage: 'doors', ...starterBoxEntryStages.doors };
+}
+
+function starterBoxRoofWork(enclosure, floors, progress) {
+  for (const panel of enclosure.roof) {
+    const floor = floors.get(panel.tile);
+    const walls = panel.supports.map(id => {
+      const edge = enclosure.perimeter.find(piece => piece.id === id);
+      const support = { host: floor, edge, receiver: edge.receiver, male: edge.male };
+      const records = id === enclosure.door.host ? progress.doorways : progress.walls;
+      const piece = matchingAttachment(records, support, edge.finishedClass);
+      return piece && { x: piece.nativePose.x, z: piece.nativePose.z, nativePose: piece.nativePose, male: edge.receiver, edge };
+    });
+    if (walls.some(wall => !wall) || Math.abs(walls[0].nativePose.y - walls[1].nativePose.y) > 0.12) return null;
+    const host = walls.find(wall => wall.nativePose.classname === 'BSBB_WALL4_PLK');
+    const target = { host, receiver: 'Top', male: host.male, approachEdge: host.edge,
+      edge: { id: panel.id, x: floor.x, z: floor.z }, roofHeight: floor.nativePose.y + 3,
+      roofSupport: walls.find(wall => wall !== host) };
+    if (matchingAttachment(progress.roofs, target, panel.finishedClass)) continue;
+    return matchingAttachment(progress.roofFrames, target, panel.frameClass)
+      ? { ...target, stage: 'roofs', ...starterBoxRoofStages.roofs }
+      : { ...target, stage: 'roofFrames', ...starterBoxRoofStages.roofFrames };
+  }
+  return { stage: null };
+}
+
+export function settlementAdditionalTarget(layout, progress, stage) {
+  if (!Object.hasOwn(starterBoxAdditionalStages, stage)) return null;
+  const target = starterBoxWork(layout, progress);
+  return target?.stage === stage ? target : null;
+}
+
+export function settlementAttachmentFields(target) {
+  const { edge, roofSupport } = target;
+  return { bs_edge_x: edge.x, bs_edge_z: edge.z, edgeId: edge.id,
+    ...(roofSupport && { bs_roof_male: target.male, bs_roof_other_male: roofSupport.male,
+      bs_roof_other_x: roofSupport.x, bs_roof_other_z: roofSupport.z, bs_roof_y: target.roofHeight }) };
+}
+
+function matchesPlannedRequest(step, target) {
+  return target && step.kind === target.kind && step.action === target.action && step.receiver === target.receiver && step.male === target.male
+    && step.x === target.host.x && step.z === target.host.z && Number.isFinite(step.y)
+    && Math.abs(step.y - target.host.nativePose.y) <= 0.25
+    && Object.entries(settlementAttachmentFields(target)).every(([key, value]) =>
+      key === 'edgeId' ? !step.edgeId || step.edgeId === value : step[key] === value);
 }
 
 function expectedTileElevation(layout, tile) {
@@ -328,22 +514,23 @@ export function planSiteSupply(bill, inventory, nearby, site, position, radius) 
   const needed = bill.filter(item => deficits[item.ClassName] > 0);
   if (!site || !(radius > 0)) return { needed, haul: null };
   const unstocked = materialDeficits(bill, stock);
-  const held = inventory.filter(item => item.health > 0 && item.quantity > 0 && Object.hasOwn(deficits, item.classname));
+  const held = inventory.filter(item => item.health > 0 && materialQuantity(item) > 0 && Object.hasOwn(deficits, item.classname));
   // A complete bill can still require a drop before equipping the work tool.
   const haul = held.find(item => item.in_hands) ?? (needed.length ? held.find(item => unstocked[item.classname] > 0) : null);
   return { needed, haul: haul ?? null };
 }
 
 export function nextSettlementMaterials(project, agents, costs) {
-  const { headquarters, frames, floors, wallFrames, walls, windowFrames, windows } = constructionProgress(project);
+  const progress = constructionProgress(project);
+  const { headquarters, frames, floors, wallFrames, walls, windowFrames, windows } = progress;
   const active = agents.filter(agent => agent.live && Array.isArray(agent.inventory));
   const has = (agent, classname) => agent.inventory.some(item => item.classname === classname && item.health > 0);
   const stage = settlementStage({ headquarters, frames: frames.length, floors: floors.length,
     wallFrames: wallFrames.length, walls: walls.length, windowFrames: windowFrames.length, windows: windows.length },
-    active.some(agent => has(agent, 'BSBB_Blueprint')), project?.freeBuild);
+    active.some(agent => has(agent, 'BSBB_Blueprint')), project?.freeBuild, project?.layout, progress);
   const requirements = costs[stage];
   if (!requirements?.length) return null;
-  const tool = { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer',
+  const tool = starterBoxAdditionalStages[stage]?.tool ?? { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer',
     wallFrames: 'BSBB_Blueprint', walls: 'Hammer', windowFrames: 'BSBB_Blueprint', windows: 'Hammer' }[stage];
   const candidates = active.filter(agent => !tool || has(agent, tool)).map(agent => {
     const deficits = materialDeficits(requirements, agent.inventory);
@@ -359,10 +546,18 @@ export function nextSettlementMaterials(project, agents, costs) {
 }
 
 export function reserveConstructionStep(project, request) {
+  const kind = request.step?.kind;
+  const entryStage = plannedStageByKind.has(kind);
   if (!project || project.pendingPlacement || !request.id || !project.members.includes(request.slot)
-    || !['headquarters', 'frame', 'floor', 'wallFrame', 'wall', 'windowFrame', 'window'].includes(request.step?.kind)
+    || (!entryStage && !['headquarters', 'frame', 'floor', 'wallFrame', 'wall', 'windowFrame', 'window'].includes(kind))
     || ![request.step.x, request.step.z].every(Number.isFinite)) return project;
   const progress = constructionProgress(project);
+  const pendingPlacement = { ...request, ...(project.freeBuild ? { freeBuild: true } : {}) };
+  if (entryStage || (project.layout?.enclosure && legacyAttachments.includes(kind))) {
+    const target = starterBoxWork(project.layout, progress);
+    if (!request.expectedMaterials?.length || !matchesPlannedRequest(request.step, target)) return project;
+    return { ...project, pendingPlacement: { ...pendingPlacement, step: { ...request.step, edgeId: target.edge.id } } };
+  }
   const sameSite = entry => entry.x === request.step.x && entry.z === request.step.z;
   if (project.layout && request.step.kind === 'frame') {
     const nodes = project.layout.nodes;
@@ -373,14 +568,14 @@ export function reserveConstructionStep(project, request) {
   if ((request.step.kind === 'headquarters' && progress.headquarters)
     || (request.step.kind === 'frame' && ((!progress.headquarters && !project.freeBuild) || progress.frames.length >= 4 || progress.frames.some(sameSite)))
     || (request.step.kind === 'floor' && (!progress.frames.some(sameSite) || progress.floors.some(sameSite)))
-    || (['wallFrame', 'wall', 'windowFrame', 'window'].includes(request.step.kind)
+    || (legacyAttachments.includes(kind)
       && (progress.frames.length < 4 || progress.floors.length < 4 || !progress.floors.some(sameSite)
         || request.step.receiver !== 'North' || request.step.male !== 'Bottom'))
     || (request.step.kind === 'wallFrame' && progress.wallFrames.length)
     || (request.step.kind === 'wall' && (!progress.wallFrames.some(sameSite) || progress.walls.length))
     || (request.step.kind === 'windowFrame' && (!progress.walls.length || progress.windowFrames.length))
     || (request.step.kind === 'window' && (!progress.windowFrames.some(sameSite) || progress.windows.length))) return project;
-  return { ...project, pendingPlacement: { ...request, ...(project.freeBuild ? { freeBuild: true } : {}) } };
+  return { ...project, pendingPlacement };
 }
 
 export function recoverConstructionJournal(project, slot, previousCommand) {
