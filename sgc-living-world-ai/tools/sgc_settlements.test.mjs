@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialHandoffOffers, materialHandoffOpen,
-  nextSettlementMaterials, planClanHandoff, reconcileMaterialHandoff,
+  materialDeficits, nextSettlementMaterials, planClanHandoff, reconcileMaterialHandoff,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settlementOverview, settleConstructionStep, settleHandoffApproach,
   floorSupplyInventory, planSiteSupply, settlementAdditionalTarget, settlementAttachmentFields,
@@ -31,9 +33,6 @@ test('a complete frame bill still stages carried planks to free the blueprint ha
   assert.deepEqual(planSiteSupply(bill, [{ ...planks, in_hands: 0 }], [nails], site, stand, 2.5), { needed: [], haul: null });
   assert.deepEqual(planSiteSupply(bill, [planks], [{ ...nails, kind: 'item' }], site, stand, 2.5),
     { needed: [bill[1]], haul: planks });
-  const roofBill = [{ ClassName: 'BurlapSack', Amount: 2 }];
-  const sacks = [{ classname: 'BurlapSack', quantity: 0, health: 50 }, { classname: 'BurlapSack', health: 50 }];
-  assert.deepEqual(planSiteSupply(roofBill, sacks, [], site, stand, 2.5), { needed: [], haul: null });
 });
 
 test('floor supply estimates count only tagged material at the planned tile and within native pickup reach', () => {
@@ -94,6 +93,87 @@ test('outside-territory settlement places and finishes a first floor before sele
   assert.deepEqual(settlementFoundationSite(null, constructionProgress(finished).frames, home, 1), { x: 108, y: 0, z: 200 });
 });
 
+test('a native burial moves the starter box around retained floors and preserves blocked coordinates on reload', () => {
+  const anchor = { x: 3435.5, z: 4742.4 };
+  const sites = [
+    anchor, { x: anchor.x + 4, z: anchor.z },
+    { x: anchor.x, z: anchor.z + 4 }, { x: anchor.x + 4, z: anchor.z + 4 },
+  ];
+  const supports = [[], ['tile-1'], ['tile-1'], ['tile-2', 'tile-3']];
+  const nodes = sites.map((site, index) => ({ id: 'tile-' + (index + 1), site: { ...site, y: 0 }, supports: supports[index],
+    ...(index < 2 ? { state: 'completed', elevation: 26.259233 } : { state: 'planned' }) }));
+  const pieces = sites.slice(0, 2).flatMap((site, index) => ['frame', 'floor'].map(kind => ({
+    ...site, kind, id: kind + index, nativePose: { ...site, y: 26.259233, terrain_min_y: 25.04, terrain_max_y: 26.08 },
+  })));
+  const project = { freeBuild: true, members: ['one'], completed: pieces,
+    layout: { version: 1, template: 'bs-found4-2x2', nodes } };
+  const request = { id: 'blocked', slot: 'one', step: { ...sites[2], kind: 'frame' } };
+  const pending = reserveConstructionStep(project, request);
+  const command = { id: 'blocked', action: 'sgc_place_bs_foundation', status: 'failed',
+    detail: 'BS placement rejected: #STR_BS_REASON_BURIED', materials_used: [], build_pose: {} };
+  assert.equal(settleConstructionStep(pending, { ...command, detail: 'BS placement rejected: #STR_BS_REASON_SOMEONE_INSIDE' }, 10)
+    .layout, project.layout);
+  assert.equal(settleConstructionStep(pending, { ...command, materials_used: [{ classname: 'Nail', quantity: 1 }] }, 10)
+    .pendingPlacement.verification, 'required');
+  const revised = JSON.parse(JSON.stringify(settleConstructionStep(pending, command, 10)));
+  assert.deepEqual(revised.completed, pieces);
+  assert.equal(revised.pendingPlacement, null);
+  assert.deepEqual(revised.layout.rejectedSites, [{ ...sites[2], receipt: 'blocked', detail: command.detail }]);
+  assert.deepEqual(revised.layout.nodes.filter(node => node.state === 'completed').map(node => node.id), ['tile-1', 'tile-2']);
+  assert.deepEqual(revised.layout.enclosure, starterBoxEnclosure(revised.layout));
+  const alternate = settlementFoundationSite(null, [], null, 0, revised.layout);
+  assert.deepEqual(alternate, { x: anchor.x, y: 26.259233, z: anchor.z - 4 });
+  assert.equal(reserveConstructionStep(revised, { ...request, id: 'old-site' }), revised);
+  const second = reserveConstructionStep(revised, { ...request, id: 'south', step: { ...alternate, kind: 'frame' } });
+  assert.equal(second.pendingPlacement.id, 'south');
+  const held = settleConstructionStep(second, { ...command, id: 'south', detail: 'BS placement rejected: #STR_BS_REASON_LEGS' }, 20);
+  assert.equal(held.layout.foundationBlocked, true);
+  assert.equal(held.layout.rejectedSites.length, 2);
+  assert.equal(held.pendingPlacement, null);
+  assert.deepEqual(held.completed, pieces);
+  assert.equal(settlementFoundationSite(null, [], null, 0, held.layout), null);
+  assert.equal(nextSettlementMaterials(held, [], { frames: [{ ClassName: 'Nail', Amount: 6 }] }), null);
+  assert.equal(reserveConstructionStep(held, { ...request, id: 'retry', step: { ...alternate, kind: 'frame' } }), held);
+});
+
+test('the starter-box fixture replays a slope refusal, then checks the complete alternate against native receipts', () => {
+  const verifier = fileURLToPath(new URL('./fixtures/verify_sgc_box_wall.mjs', import.meta.url));
+  const run = evidence => spawnSync(process.execPath, [verifier], { input: JSON.stringify(evidence), encoding: 'utf8' });
+  const bill = [{ ClassName: 'Nail', Amount: 1 }];
+  const tile = (x, z, id) => {
+    const pose = { x, y: 1, z, terrain_min_y: 0.4, terrain_max_y: 0.9 };
+    const base = { status: 'done', materials_used: [{ classname: 'Nail', quantity: 1, ground_quantity: 0 }] };
+    return {
+      frame: { ...base, id: 'frame-' + id, action: 'sgc_place_bs_foundation',
+        detail: `Placed native BSBB_FOUND4_FR at <${x}, 1, ${z}>`, build_pose: { ...pose, classname: 'BSBB_FOUND4_FR' } },
+      floor: { ...base, id: 'floor-' + id, action: 'sgc_finish_bs_floor',
+        detail: 'Native BS floor upgrade completed', build_pose: { ...pose, classname: 'BSBB_FOUND4_T1' } },
+    };
+  };
+  const tiles = [tile(104, 200, 1), tile(108, 200, 2)];
+  const input = { slot: 'one', frameBill: bill, floorBill: bill, tiles,
+    rejection: { site: { x: 104, z: 204 }, command: { id: 'burial', action: 'sgc_place_bs_foundation',
+      status: 'failed', detail: 'BS placement rejected: #STR_BS_REASON_BURIED', materials_used: [], build_pose: {} } } };
+  const requirePlan = evidence => {
+    const result = run(evidence);
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual(requirePlan(input).nextFoundation, { x: 104, y: 1, z: 196 });
+  const third = [...tiles, tile(104, 196, 3)];
+  assert.deepEqual(requirePlan({ ...input, tiles: third }).nextFoundation, { x: 108, y: 1, z: 196 });
+  const full = requirePlan({ ...input, tiles: [...third, tile(108, 196, 4)] });
+  assert.deepEqual(full.slopeRecovery, { rejectedReceipt: 'burial', floorReceipts: ['floor-1', 'floor-2', 'floor-3', 'floor-4'] });
+  assert.equal(full.entrance.floorReceipt, 'floor-3');
+  const unrelated = run({ ...input, rejection: { ...input.rejection,
+    command: { ...input.rejection.command, detail: 'BS placement rejected: #STR_BS_REASON_COLLIDES' } } });
+  assert.notEqual(unrelated.status, 0);
+  assert.match(unrelated.stderr, /did not establish a rejected terrain site/);
+  const flat = requirePlan({ slot: 'one', frameBill: bill, floorBill: bill,
+    tiles: [...tiles, tile(104, 204, 3), tile(108, 204, 4)] });
+  assert.equal(flat.entrance.floorReceipt, 'floor-1');
+});
+
 test('starter box reserves one perimeter doorway, four supported roof panels and no interior wall', () => {
   const layout = { template: 'bs-found4-2x2', nodes: Array.from({ length: 4 }, (_, index) => ({
     id: 'tile-' + (index + 1), site: { x: 100 + (index % 2) * 4, z: 200 + Math.floor(index / 2) * 4 },
@@ -117,7 +197,57 @@ test('starter box reserves one perimeter doorway, four supported roof panels and
   assert.equal(starterBoxEnclosure(invalid), null);
 });
 
-test('starter box construction advances only from matching native attachment receipts', () => {
+test('starter box selects the outside north wall and preserves its entrance', () => {
+  const floors = Array.from({ length: 4 }, (_, index) => {
+    const site = { x: 100 + (index % 2) * 4, z: 200 + Math.floor(index / 2) * 4 };
+    return { id: 'floor-' + index, ...site, nativePose: { ...site, y: 2, classname: 'BSBB_FOUND4_T1' } };
+  });
+  const layout = { template: 'bs-found4-2x2', nodes: floors.map((floor, index) => ({
+    id: 'tile-' + (index + 1), state: 'completed', floorReceipt: floor.id, site: { x: floor.x, z: floor.z },
+  })) };
+  layout.enclosure = starterBoxEnclosure(layout);
+  const framePose = { classname: 'BSBB_WALL4_FR', host_classname: 'BSBB_FOUND4_T1',
+    x: 104, y: 2, z: 198, host_receiver: 'North', host_male: 'Bottom', host_x: 104, host_y: 2, host_z: 200,
+    terrain_min_y: 1, terrain_max_y: 2 };
+  const progress = { floors, wallFrames: [{ ...floors[3], nativePose: { ...framePose, x: 104, z: 202 } }] };
+  const target = settlementWallTarget(layout, progress, 'wallFrames');
+  assert.equal(target.host, floors[1]);
+  assert.equal(target.edge.id, 'tile-2:North');
+  assert.equal(settlementWallTarget(layout, progress, 'windowFrames'), null);
+  assert.equal(settlementWallTarget(layout, progress, 'walls'), null);
+  progress.wallFrames.push({ ...floors[1], nativePose: framePose });
+  assert.equal(settlementWallTarget(layout, progress, 'walls').host, floors[1]);
+  assert.equal(settlementWallTarget(null, progress, 'windowFrames').host, floors[1]);
+  assert.equal(settlementWallTarget(layout, { ...progress, floors: floors.slice(0, 3) }, 'wallFrames'), null);
+  const offPlane = structuredClone(progress);
+  offPlane.floors[1].nativePose.y = 5;
+  assert.equal(settlementWallTarget(layout, offPlane, 'wallFrames'), null);
+  const project = { layout, members: ['builder'], completed: floors.flatMap(floor => [
+    { ...floor, kind: 'frame', id: 'frame-' + floor.id }, { ...floor, kind: 'floor' },
+  ]) };
+  const request = { slot: 'builder', id: 'wall', expectedMaterials: [{ ClassName: 'Nail', Amount: 6 }],
+    step: { ...floors[0], y: 2, kind: 'wallFrame',
+    action: target.action, receiver: 'North', male: 'Bottom', bs_edge_x: target.edge.x, bs_edge_z: target.edge.z } };
+  assert.equal(reserveConstructionStep(project, request), project);
+  const exterior = { ...request, step: { ...request.step, x: target.host.x, z: target.host.z } };
+  const pending = reserveConstructionStep(project, exterior);
+  assert.equal(pending.pendingPlacement.id, request.id);
+  assert.equal(reserveConstructionStep(project, { ...exterior, step: { ...exterior.step, y: 5 } }), project);
+  const { x, z } = exterior.step;
+  const command = { id: request.id, status: 'done', action: target.action,
+    materials_used: [{ classname: 'Nail', quantity: 6, ground_quantity: 6 }],
+    detail: `Placed native BSBB_WALL4_FR at <${x}, 2, ${z - 2}>`,
+    build_pose: { ...framePose, x, y: 2, z: z - 2, host_x: x, host_z: z, terrain_min_y: 1, terrain_max_y: 2 } };
+  const stackedHost = { ...command, build_pose: { ...command.build_pose, host_y: 5 } };
+  assert.equal(settleConstructionStep(pending, stackedHost, 2).pendingPlacement.verification, 'required');
+  const oppositeEdge = { ...command, detail: `Placed native BSBB_WALL4_FR at <${x}, 2, ${z + 2}>`,
+    build_pose: { ...command.build_pose, z: z + 2 } };
+  assert.equal(settleConstructionStep(pending, oppositeEdge, 2).pendingPlacement.verification, 'required');
+  assert.equal(reserveConstructionStep(project, { ...exterior, step: { ...exterior.step, action: 'sgc_place_bs_wall' } }), project);
+  assert.equal(settleConstructionStep(pending, command, 2).completed.length, 9);
+});
+
+test('starter box closes the perimeter before covering four panels with two verified supports each', () => {
   const floors = Array.from({ length: 4 }, (_, index) => {
     const site = { x: 100 + (index % 2) * 4, z: 200 + Math.floor(index / 2) * 4 };
     return { id: 'deck-' + index, ...site, kind: 'floor', nativePose: { ...site, y: 2, classname: 'BSBB_FOUND4_T1' } };
@@ -320,6 +450,16 @@ test('project view distinguishes missing material reports from registered constr
   assert.equal(settlementOverview(agents)[0].headquarters, null);
 });
 
+test('carried burlap sacks count as discrete construction units', () => {
+  const requirements = [{ ClassName: 'BurlapSack', Amount: 2 }];
+  const inventory = [
+    { classname: 'BurlapSack', health: 100 },
+    { classname: 'BurlapSack', quantity: 0, health: 100 },
+  ];
+  assert.deepEqual(materialDeficits(requirements, inventory), { BurlapSack: 0 });
+  assert.deepEqual(materialDeficits(requirements, inventory.slice(0, 1)), { BurlapSack: 1 });
+});
+
 test('a clan with enough aggregate material still shows shortages on the builder carrying the blueprint', () => {
   const inventory = (classname, quantity) => ({ classname, quantity, health: 100 });
   const builder = { slot: 'builder', live: true, inventory: [
@@ -378,7 +518,7 @@ test('a durable handoff verifies both inventories after reload and holds uncerta
   const offer = { from: 'one', to: 'two', resource: 'Paper', quantity: 1 };
   const members = ['one', 'two'];
   const paper = { classname: 'Paper', quantity: 0, health: 50 };
-  const start = (slot, inventory) => ({ slot, live: true, inventory, seq: 10 });
+  const start = (slot, inventory) => ({ slot, live: true, inventory, seq: 10, uptime: 20 });
   const before = { sender: start('one', [paper]), recipient: start('two', []) };
   const request = { id: 'transfer', offer, before, at: 0 };
   const saved = JSON.parse(JSON.stringify(reserveMaterialHandoff({ members }, request)));
@@ -404,14 +544,29 @@ test('a durable handoff verifies both inventories after reload and holds uncerta
   assert.equal(materialHandoffOpen(expired.pendingHandoff, 24999), false);
   assert.equal(reconcileMaterialHandoff(expired, after, 25001), expired);
   assert.equal(reconcileMaterialHandoff(saved, { sender: null, recipient: null }, 25000).pendingHandoff.verification, 'expired');
-  const refused = reconcileMaterialHandoff(saved, { ...before, sender: { ...before.sender,
+  const denied = { ...before, sender: { ...before.sender, seq: 11, uptime: 21,
     command: { id: request.id, action: 'sgc_transfer_clan_material', status: 'failed', detail: 'No cargo space' },
-  } }, 300);
+  } };
+  const refused = reconcileMaterialHandoff(saved, denied, 300);
   assert.equal(refused.pendingHandoff, null);
   assert.deepEqual(JSON.parse(JSON.stringify(refused)).handoffFailures, [
     { from: 'one', to: 'two', resource: 'Paper',
       id: 'transfer', at: 300, retryAt: 120300, detail: 'No cargo space' },
   ]);
+  const earlierEngineState = { ...denied, sender: { ...denied.sender, uptime: 2 } };
+  assert.equal(reconcileMaterialHandoff(saved, earlierEngineState, 300), saved);
+  const resetRecipient = { ...after, recipient: { ...after.recipient, uptime: 3 } };
+  assert.equal(reconcileMaterialHandoff(saved, resetRecipient, 300).handoffs, undefined);
+  const unverifiable = [
+    { ...denied.sender, command: { ...denied.sender.command, detail: '' } },
+    { ...denied.sender, inventory: [] },
+  ];
+  for (const sender of unverifiable) {
+    const savedHold = JSON.parse(JSON.stringify(reconcileMaterialHandoff(saved, { sender }, 300)));
+    assert.equal(savedHold.pendingHandoff.verification, 'required');
+    assert.equal(reconcileMaterialHandoff(savedHold, denied, 400), savedHold);
+  }
+  assert.equal(reconcileMaterialHandoff(expired, denied, 25001), expired);
 });
 
 test('an observed clan builder can receive a runner’s stock through one reserved local approach', () => {
@@ -450,7 +605,7 @@ test('an observed clan builder can receive a runner’s stock through one reserv
   const afterWalking = planClanHandoff(persisted, { ...inputs, now: 111, donor: { ...donor, position: { x: 101, y: 5, z: 100 } } });
   assert.deepEqual(afterWalking, { offer: proposal.offer, assignedDelivery: true });
   const observing = reserveMaterialHandoff(persisted, { id: 'transfer', offer: afterWalking.offer, at: 111,
-    before: { sender: { ...donor, seq: 1 }, recipient: { ...recipient, seq: 1 } },
+    before: { sender: { ...donor, seq: 1, uptime: 39 }, recipient: { ...recipient, seq: 1, uptime: 39 } },
   });
   assert.equal(observing.handoffApproach, null);
   assert.equal(observing.pendingHandoff.id, 'transfer');
@@ -579,6 +734,13 @@ test('a restored project serializes simultaneous construction and holds uncertai
     detail: 'BS reported a position outside the planned grid' }, 1);
   assert.equal(ambiguous.pendingPlacement.verification, 'required');
   assert.equal(reserveConstructionStep(ambiguous, other), ambiguous);
+  const noDetail = settleConstructionStep(restored, { id: 'first', status: 'failed', detail: ' ' }, 1);
+  assert.equal(noDetail.pendingPlacement.verification, 'required');
+  const permissionFailure = settleConstructionStep(restored, { id: 'first', status: 'failed',
+    detail: 'Native BS placement outcome unconfirmed: current clan permission could not be verified' }, 1);
+  const reloaded = JSON.parse(JSON.stringify(permissionFailure));
+  assert.equal(settleConstructionStep(reloaded, { id: 'first', status: 'failed', detail: 'Site is occupied' }, 2), reloaded);
+  assert.equal(reserveConstructionStep(reloaded, other), reloaded);
   const denied = settleConstructionStep(restored, { id: 'first', status: 'failed', detail: 'Clan headquarters site is obstructed' }, 1);
   assert.equal(reserveConstructionStep(denied, other).pendingPlacement.slot, 'two');
   const confirmed = settleConstructionStep(restored, { id: 'first', status: 'done', action: 'sgc_place_bs_hq',
@@ -586,6 +748,10 @@ test('a restored project serializes simultaneous construction and holds uncertai
   assert.equal(confirmed.pendingPlacement, null);
   assert.equal(confirmed.completed[0].slot, 'one');
   assert.equal(reserveConstructionStep(confirmed, other), confirmed);
+  const resolved = settleConstructionStep(reloaded, { id: 'first', status: 'done', action: 'sgc_place_bs_hq',
+    detail: 'Placed native BSBB_HQ_T1 at <100, 10, 200>' }, 3);
+  assert.equal(resolved.pendingPlacement, null);
+  assert.equal(resolved.completed.length, 1);
 });
 
 test('a staged headquarters credits the exact native material bill once and holds missing evidence', () => {

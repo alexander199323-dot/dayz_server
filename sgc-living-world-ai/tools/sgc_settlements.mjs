@@ -278,6 +278,7 @@ export function settlementStage({ headquarters, frames, floors, wallFrames = 0, 
   windowFrames = 0, windows = 0 }, blueprint, freeBuild, layout, progress) {
   if (!headquarters && !freeBuild) return blueprint ? 'headquarters' : 'blueprint';
   if (freeBuild && floors < frames) return 'floors';
+  if (layout?.foundationBlocked) return 'frames';
   if (frames < 4) return freeBuild && !blueprint ? 'blueprint' : 'frames';
   if (floors < frames) return 'floors';
   if (layout?.enclosure) {
@@ -291,19 +292,42 @@ export function settlementStage({ headquarters, frames, floors, wallFrames = 0, 
   return null;
 }
 
-function foundationLayout(first, completed) {
-  const supports = [[], ['tile-1'], ['tile-1'], ['tile-2', 'tile-3']];
-  const nodes = supports.map((parents, index) => {
-    const site = { x: first.x + (index % 2) * 4, y: 0, z: first.z + Math.floor(index / 2) * 4 };
+const sameFoundationSite = (first, second) => first.x === second.x && first.z === second.z;
+
+function foundationLayout(first, completed, offsetX = 0, offsetZ = 0, previousNodes = []) {
+  const sites = Array.from({ length: 4 }, (_, index) =>
+    ({ x: first.x + offsetX + (index % 2) * 4, y: 0, z: first.z + offsetZ + Math.floor(index / 2) * 4 }));
+  const retained = sites.map(site => previousNodes.find(node => sameFoundationSite(node.site, site))?.id);
+  const unused = sites.map((_, index) => `tile-${index + 1}`).filter(id => !retained.includes(id));
+  const ids = retained.map(id => id ?? unused.shift());
+  const distanceFromAnchor = site => Math.abs(first.x - site.x) + Math.abs(first.z - site.z);
+  const nodes = sites.map((site, index) => {
+    const parents = sites.flatMap((neighbor, parentIndex) =>
+      Math.abs(neighbor.x - site.x) + Math.abs(neighbor.z - site.z) === 4 && distanceFromAnchor(neighbor) < distanceFromAnchor(site)
+        ? [ids[parentIndex]] : []);
     const atSite = completed.filter(entry => entry.x === site.x && entry.z === site.z);
     const frame = atSite.find(entry => entry.kind === 'frame');
     const floor = atSite.find(entry => entry.kind === 'floor');
     const measured = floor?.nativePose ?? frame?.nativePose;
-    return { id: `tile-${index + 1}`, site, supports: parents, state: floor ? 'completed' : frame ? 'placed' : 'planned',
+    return { id: ids[index], site, supports: parents, state: floor ? 'completed' : frame ? 'placed' : 'planned',
       ...(measured && { elevation: measured.y, terrainRange: [measured.terrain_min_y, measured.terrain_max_y] }),
       ...(frame && { frameReceipt: frame.id }), ...(floor && { floorReceipt: floor.id }) };
   });
   return { version: 1, template: 'bs-found4-2x2', nodes };
+}
+
+function retainFoundationRejection(project, step, command) {
+  const layout = project.layout;
+  const pieces = project.completed.filter(entry => entry.kind === 'frame' || entry.kind === 'floor');
+  const anchor = pieces.find(entry => entry.kind === 'frame');
+  if (!anchor || !layout.nodes.some(node => node.state === 'planned' && sameFoundationSite(node.site, step))) return project;
+  const rejectedSites = [...(layout.rejectedSites ?? []), { x: step.x, z: step.z, receipt: command.id, detail: command.detail }];
+  const next = [[0, 0], [-4, 0], [0, -4], [-4, -4]]
+    .map(([x, z]) => foundationLayout(anchor, pieces, x, z, layout.nodes))
+    .find(candidate => pieces.every(piece => candidate.nodes.some(node => sameFoundationSite(node.site, piece)))
+      && !candidate.nodes.some(node => rejectedSites.some(site => sameFoundationSite(node.site, site))));
+  const revised = next ? { ...next, enclosure: starterBoxEnclosure(next) } : { ...layout, foundationBlocked: true };
+  return { ...project, layout: { ...revised, rejectedSites }, pendingPlacement: null };
 }
 
 export function starterBoxEnclosure(layout) {
@@ -311,6 +335,7 @@ export function starterBoxEnclosure(layout) {
   if (layout.nodes.some(node => !node?.id || ![node.site?.x, node.site?.z].every(Number.isFinite))
     || new Set(layout.nodes.map(node => node.id)).size !== 4) return null;
   const first = { x: Math.min(...layout.nodes.map(node => node.site.x)), z: Math.min(...layout.nodes.map(node => node.site.z)) };
+  // BS catalog axes are flipped into the zero-yaw DayZ world axes.
   const offsets = { North: [0, -2], East: [-2, 0], South: [0, 2], West: [2, 0] };
   const tiles = [
     { x: 0, z: 0, sides: ['North', 'East'] },
@@ -494,7 +519,9 @@ function expectedTileElevation(layout, tile) {
 
 export function settlementFoundationSite(headquarters, frames, home, attempt, layout) {
   if (layout) {
-    const tile = layout.nodes.find(node => node.state === 'planned');
+    if (layout.foundationBlocked) return null;
+    const tile = layout.nodes.find(node => node.state === 'planned' && node.supports.every(id =>
+      layout.nodes.some(support => support.id === id && support.state === 'completed')));
     return tile ? { ...tile.site, y: expectedTileElevation(layout, tile) ?? tile.site.y } : null;
   }
   if (headquarters) return { x: headquarters.x + 6 + (frames.length % 2) * 4,
@@ -535,6 +562,7 @@ export function nextSettlementMaterials(project, agents, costs) {
   const stage = settlementStage({ headquarters, frames: frames.length, floors: floors.length,
     wallFrames: wallFrames.length, walls: walls.length, windowFrames: windowFrames.length, windows: windows.length },
     active.some(agent => has(agent, 'BSBB_Blueprint')), project?.freeBuild, project?.layout, progress);
+  if (stage === 'frames' && project?.layout?.foundationBlocked) return null;
   const requirements = costs[stage];
   if (!requirements?.length) return null;
   const tool = starterBoxAdditionalStages[stage]?.tool ?? { headquarters: 'BSBB_Blueprint', frames: 'BSBB_Blueprint', floors: 'Hammer',
@@ -567,6 +595,7 @@ export function reserveConstructionStep(project, request) {
   }
   const sameSite = entry => entry.x === request.step.x && entry.z === request.step.z;
   if (project.layout && request.step.kind === 'frame') {
+    if (project.layout.foundationBlocked) return project;
     const nodes = project.layout.nodes;
     const tile = nodes.find(node => sameSite(node.site));
     if (!tile || tile.state !== 'planned' || tile.supports.some(id =>
@@ -575,7 +604,7 @@ export function reserveConstructionStep(project, request) {
   if ((request.step.kind === 'headquarters' && progress.headquarters)
     || (request.step.kind === 'frame' && ((!progress.headquarters && !project.freeBuild) || progress.frames.length >= 4 || progress.frames.some(sameSite)))
     || (request.step.kind === 'floor' && (!progress.frames.some(sameSite) || progress.floors.some(sameSite)))
-    || (legacyAttachments.includes(kind)
+    || (legacyAttachments.includes(request.step.kind)
       && (progress.frames.length < 4 || progress.floors.length < 4 || !progress.floors.some(sameSite)
         || request.step.receiver !== 'North' || request.step.male !== 'Bottom'))
     || (request.step.kind === 'wallFrame' && progress.wallFrames.length)
@@ -607,8 +636,25 @@ export function settleConstructionStep(project, command, now) {
   if (command.status === 'done') {
     const next = recordConstructionReceipt(project, pending, command, now);
     if (next !== project) return { ...next, pendingPlacement: null };
-  } else if (!/outside the planned grid|outcome unconfirmed/i.test(command.detail ?? '')) {
-    return { ...project, pendingPlacement: null };
+  } else {
+    if (pending.verification === 'required') return project;
+    const layout = project.layout;
+    if (pending.freeBuild && layout?.template === 'bs-found4-2x2' && pending.step.kind === 'frame'
+      && command.action === 'sgc_place_bs_foundation' && /^BS placement rejected: #STR_BS_REASON_(BURIED|LEGS)$/.test(command.detail)
+      && project.completed.every(entry => ['headquarters', 'frame', 'floor'].includes(entry.kind))) {
+      const cleanRejection = (command.materials_used == null || Array.isArray(command.materials_used) && !command.materials_used.length)
+        && (command.build_pose == null || typeof command.build_pose === 'object'
+          && !Array.isArray(command.build_pose) && Object.keys(command.build_pose).length === 0);
+      if (cleanRejection) {
+        const revised = retainFoundationRejection(project, pending.step, command);
+        if (revised !== project) return revised;
+      }
+      return { ...project, pendingPlacement: { ...pending, verification: 'required', detail: command.detail } };
+    }
+    if (typeof command.detail === 'string' && command.detail.trim()
+      && !/outside the planned grid|outcome unconfirmed/i.test(command.detail)) {
+      return { ...project, pendingPlacement: null };
+    }
   }
   return { ...project, pendingPlacement: { ...pending, verification: 'required', detail: command.detail ?? '' } };
 }
@@ -717,6 +763,18 @@ export function settleHandoffApproach(project, command) {
   return { ...project, handoffApproach: null };
 }
 
+function handoffObservationAdvances(before, after) {
+  return Boolean(before?.live && after?.live && before.slot === after.slot
+    && [before.uptime, after.uptime, before.seq, after.seq].every(Number.isFinite)
+    && after.uptime >= before.uptime && after.seq > before.seq
+    && Array.isArray(before.inventory) && Array.isArray(after.inventory));
+}
+
+function handoffMaterialCount(member, resource) {
+  return member.inventory.filter(item => item.classname === resource)
+    .reduce((sum, item) => sum + materialQuantity(item), 0);
+}
+
 export function verifyMaterialHandoff(offer, commandId, before, after) {
   const { from, to, resource, quantity } = offer;
   if (!from || !to || from === to || !commandId || !Number.isFinite(quantity) || quantity <= 0) return 'unconfirmed';
@@ -725,15 +783,12 @@ export function verifyMaterialHandoff(offer, commandId, before, after) {
   const receipt = after.sender.command;
   if (receipt?.id !== commandId || receipt.action !== 'sgc_transfer_clan_material'
     || receipt.status !== 'done') return 'unconfirmed';
-  if (![before.sender, before.recipient, after.sender, after.recipient].every(member =>
-    member.live && Array.isArray(member.inventory))) return 'unconfirmed';
-  if (!(after.sender.seq > before.sender.seq && after.recipient.seq > before.recipient.seq)) return 'unconfirmed';
+  if (!handoffObservationAdvances(before.sender, after.sender)
+    || !handoffObservationAdvances(before.recipient, after.recipient)) return 'unconfirmed';
   if (!(after.recipient.uptime >= after.sender.uptime)) return 'unconfirmed';
   if (before.recipient.command && before.recipient.command.id !== after.recipient.command?.id) return 'unconfirmed';
-  const count = member => member.inventory.filter(item => item.classname === resource)
-    .reduce((sum, item) => sum + materialQuantity(item), 0);
-  if (count(before.sender) - count(after.sender) !== quantity
-    || count(after.recipient) - count(before.recipient) !== quantity) return 'unconfirmed';
+  if (handoffMaterialCount(before.sender, resource) - handoffMaterialCount(after.sender, resource) !== quantity
+    || handoffMaterialCount(after.recipient, resource) - handoffMaterialCount(before.recipient, resource) !== quantity) return 'unconfirmed';
   return 'confirmed';
 }
 
@@ -746,7 +801,8 @@ export function reserveMaterialHandoff(project, request) {
   const approach = activeHandoffApproach(project, request.at);
   if (approach && (approach.from !== offer.from || approach.to !== offer.to || approach.resource !== offer.resource)) return project;
   const actors = [before.sender, before.recipient];
-  if (!actors.every(actor => actor.live && Number.isFinite(actor.seq) && Array.isArray(actor.inventory))) return project;
+  if (!actors.every(actor => actor.live && Number.isFinite(actor.seq) && Number.isFinite(actor.uptime)
+    && Array.isArray(actor.inventory))) return project;
   return { ...project, handoffApproach: null, pendingHandoff: request };
 }
 
@@ -763,7 +819,8 @@ export function reconcileMaterialHandoff(project, after, now) {
   const matchingReceipt = cmd => cmd?.id === pending.id && cmd.action === 'sgc_transfer_clan_material'
     && ['done', 'failed'].includes(cmd.status);
   const observed = after?.sender;
-  const sender = pending.afterSender ?? (matchingReceipt(observed?.command) ? observed : null);
+  const sender = pending.afterSender ?? (matchingReceipt(observed?.command)
+    && handoffObservationAdvances(pending.before?.sender, observed) ? observed : null);
   const cmd = sender?.command;
   const withinWindow = materialHandoffOpen(pending, now);
   if (withinWindow && cmd && verifyMaterialHandoff(pending.offer, pending.id, pending.before,
@@ -772,7 +829,10 @@ export function reconcileMaterialHandoff(project, after, now) {
     return { ...project, pendingHandoff: null, handoffs: [...existing.slice(-29),
       { ...pending.offer, id: pending.id, at: now, detail: cmd.detail }] };
   }
-  if (cmd?.status === 'failed' && !/unconfirmed/i.test(cmd.detail ?? '')) {
+  if (withinWindow && !pending.verification && cmd?.status === 'failed'
+    && typeof cmd.detail === 'string' && cmd.detail.trim() && !/unconfirmed/i.test(cmd.detail)
+    && handoffObservationAdvances(pending.before?.sender, sender)
+    && handoffMaterialCount(pending.before.sender, pending.offer.resource) === handoffMaterialCount(sender, pending.offer.resource)) {
     const { from, to, resource } = pending.offer;
     const prior = (project.handoffFailures ?? []).filter(failure =>
       failure.from !== from || failure.to !== to || failure.resource !== resource);
