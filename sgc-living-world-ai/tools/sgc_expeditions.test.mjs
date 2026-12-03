@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { constructionRouteWaypoint, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg } from './sgc_expeditions.mjs';
+import { constructionRouteWaypoint, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg,
+  shouldCountGoalPlanFailure } from './sgc_expeditions.mjs';
 
 const origin = { x: 0, z: 0 };
 
@@ -107,6 +108,13 @@ test('construction approaches use bounded legs and choose a different waypoint a
   assert.ok(Math.hypot(second.x - first.x, second.z - first.z) <= 750);
   assert.ok(Math.hypot(destination.x - second.x, destination.z - second.z)
     < Math.hypot(destination.x - first.x, destination.z - first.z));
+});
+
+test('recoverable movement failures do not consume the settlement goal budget', () => {
+  assert.equal(shouldCountGoalPlanFailure('move_to', 'No dry, clear ground near the planned waypoint'), false);
+  assert.equal(shouldCountGoalPlanFailure('move_to', '45s ohne Fortschritt, dist=750'), false);
+  assert.equal(shouldCountGoalPlanFailure('move_to', 'Native placement was refused'), true);
+  assert.equal(shouldCountGoalPlanFailure('sgc_place_bs_hq', 'No dry, clear ground near the planned waypoint'), true);
 });
 
 test('route receipt history remains bounded while unique outcomes continue to accumulate', () => {

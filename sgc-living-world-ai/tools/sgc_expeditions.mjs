@@ -11,6 +11,10 @@ function navigationFailureKind(detail) {
   return /^45s ohne Fortschritt|^Timeout nach 600s/.test(detail) ? 'stalled' : null;
 }
 
+export function shouldCountGoalPlanFailure(action, detail) {
+  return action !== 'move_to' || navigationFailureKind(detail) === null;
+}
+
 function routeKey(origin, waypoint) {
   return [Math.round(origin.x / 16), Math.round(origin.z / 16),
     Math.round(waypoint.x / 4), Math.round(waypoint.z / 4)].join(':');

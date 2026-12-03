@@ -5,7 +5,7 @@ import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterva
   spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt }
   from './sgc_agent_decisions.mjs';
 import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
-  sharedExpeditionRouteWarnings, waypointAvailable }
+  shouldCountGoalPlanFailure, sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
@@ -560,9 +560,11 @@ async function act(agent, activeMembers = []) {
       receipt.action = command.action;
       expeditionOutcome = recordExpeditionStep(agent.constructionSearch, agent.pending, receipt, receiptNpc,
         Date.now(), agent.personality.identity);
-      if (expeditionOutcome && receipt.status === 'failed' && agent.goalPlan) agent.goalPlan.failures++;
+      if (expeditionOutcome && receipt.status === 'failed' && agent.goalPlan
+        && shouldCountGoalPlanFailure(command.action, receipt.detail)) agent.goalPlan.failures++;
     }
     if (receipt.status === 'failed' && agent.goalPlan
+      && shouldCountGoalPlanFailure(command.action, receipt.detail)
       && ['approach_clan_site', 'approach_foundation', 'approach_floor', 'approach_wall', 'approach_wall_finish',
         'approach_window', 'approach_window_finish',
         'approach_timber_source', 'place_clan_hq', 'place_clan_foundation', 'finish_clan_floor',

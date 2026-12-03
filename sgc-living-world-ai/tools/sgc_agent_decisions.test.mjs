@@ -453,6 +453,22 @@ test('a settlement plan retains its stage, missing resources and project through
   assert.deepEqual(plan.remaining, ['frames', 'floors']);
 });
 
+test('an abandoned settlement retries route-budget exhaustion without waiting through cooldown', () => {
+  const profile = agentProfile('viktor');
+  const observation = { projectId: 'clan:settlement', stage: 'headquarters', missing: [], supported: true };
+  const previous = { ...updateGoalPlan(null, observation, profile, 100),
+    status: 'abandoned', failures: 9, reason: 'The route failure budget was exhausted.', retryAfter: 10000 };
+
+  const resumed = updateGoalPlan(previous, observation, profile, 200);
+
+  assert.equal(resumed.status, 'active');
+  assert.equal(resumed.failures, 0);
+  assert.equal(resumed.stage, 'headquarters');
+  assert.deepEqual(resumed.completed, ['blueprint']);
+  const timedOut = { ...previous, reason: 'The stage exceeded its time budget.' };
+  assert.equal(updateGoalPlan(timedOut, observation, profile, 200).status, 'abandoned');
+});
+
 test('hunger suspends construction even when the survivor must search for food', () => {
   const planObservation = { projectId: 'clan:settlement', stage: 'headquarters', missing: ['Nail'], supported: true };
   const profile = agentProfile('viktor');

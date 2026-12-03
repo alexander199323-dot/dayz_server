@@ -14,7 +14,11 @@ export function updateGoalPlan(previous, observation, profile, now) {
   const { projectId, stage, missing, interruption, supported } = observation;
   if (!stage && !previous) return null;
   if (!stage && supported && previous?.status === 'completed') return previous;
-  if (previous?.status === 'abandoned' && previous.stage === stage && now < previous.retryAfter) return previous;
+  const retryingRouteBudget = previous?.status === 'abandoned'
+    && previous.reason === 'The route failure budget was exhausted.';
+  if (previous?.status === 'abandoned' && previous.stage === stage && now < previous.retryAfter && !retryingRouteBudget) {
+    return previous;
+  }
   const continuing = previous?.projectId === projectId && previous.status !== 'abandoned' && previous.status !== 'completed';
   const plan = continuing ? previous : {
     projectId, objective: 'establish_settlement', stage, status: 'new', startedAt: now,
