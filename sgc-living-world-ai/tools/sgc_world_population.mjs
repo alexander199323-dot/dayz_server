@@ -23,7 +23,8 @@ import { link, lstat, readFile, rename, stat, unlink, writeFile } from 'node:fs/
 import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { discoverSkill, normalizeExperientialMemory, recordExperience } from './sgc_experiential_memory.mjs';
+import { discoverSkill, experientialDomainForGoal, normalizeExperientialMemory, recordExperience, recordSkillReuse, skillForGoal }
+  from './sgc_experiential_memory.mjs';
 
 const server = fileURLToPath(new URL('../../', import.meta.url));
 const bridge = resolve(server, 'profiles/IsuSurvivor');
@@ -435,7 +436,7 @@ function dropObservedReceipt(agent) {
   agent.observedReceipt = null;
 }
 
-async function act(agent) {
+async function act(agent, activeMembers = []) {
   const entry = await readSlot(agent.slot);
   let shared = constructionLedgers.get(agent.team);
   const assigned = shared?.builderAssignment;
@@ -484,9 +485,14 @@ async function act(agent) {
   if (eligibleReceipt && commandId && agent.pending?.id === commandId && !agent.observedReceipt) {
     agent.observedReceipt = { id: commandId, at: performance.now() };
   }
-  if (!freshAlive(entry)) return;
+  if (!freshAlive(entry)) {
+    agent.lastObservedAliveAt = 0;
+    return;
+  }
+  agent.lastObservedAliveAt = Date.now();
   const { snapshot } = entry;
   const { npc, command, inventory, nearby } = snapshot;
+  agent.lastObservedIdentityKey = experientialIdentityKey(agent, npc);
   if (npc.bleeding) await suspendActiveGoal(agent, npc, 'Bleeding interrupted the expedition.');
   const nowAtSnapshot = Date.now();
   if (nowAtSnapshot < agent.nextDecision) {
@@ -1041,9 +1047,29 @@ async function act(agent) {
   let source = 'rules';
   let reasoning;
   const now = Date.now();
+  const learningContext = {
+    slot: agent.slot,
+    identityKey: experientialIdentityKey(agent, npc),
+    workflowKey: experientialWorkflowKey(agent, agent.pending, null),
+    now,
+  };
+  let learningOptions = [];
   if (!interruption && ![...buildGoals, 'collect_recipe_output', 'stock_dressing', 'wear_upgrade', 'gather_clothing'].includes(goal)) {
-    const options = rankGoals(actions.keys(), agent.personality.identity, agent.experientialMemory)
+    const clanDemand = {
+      construction: crew && ledger && stage && stage !== 'enclosure' && !ledger.pendingPlacement ? 1 : 0,
+      resource: crew && buildNeed.length ? Math.min(3, buildNeed.length) : 0,
+      navigation: buildNeed.length && actions.has('seek_base_material') ? 1 : 0,
+      cooperation: Math.min(3, (clanReservations.get(agent.team) ?? []).length
+        + Number(Boolean(proposal?.assignedDelivery))),
+      social: actions.has('greet_survivor') ? 1 : 0,
+    };
+    const peerMemories = activeMembers.filter(peer => peer.slot !== agent.slot && peer.team === agent.team)
+      .map(peer => ({ slot: peer.slot, identityKey: peer.lastObservedIdentityKey,
+        memory: peer.experientialMemory, observedAt: peer.lastObservedAliveAt }));
+    const options = rankGoals(actions.keys(), agent.personality.identity, agent.experientialMemory, clanDemand, peerMemories,
+      learningContext)
       .slice(0, 1 + agent.personality.identity.ratings.strategy);
+    learningOptions = options;
     goal = options[0];
     const lastFind = agent.lastFind?.detail;
     const marketLead = market ? { item: need, trader: market.id, distance: market.distance } : undefined;
@@ -1138,6 +1164,9 @@ async function act(agent) {
   if (goal === 'seek_base_material') {
     pending.routeOrigin = { x: currentNpc.pos_x, z: currentNpc.pos_z };
   }
+  const reusedSkill = !interruption && source === 'rules' && learningOptions[0] === goal
+    ? skillForGoal(agent.experientialMemory, null, goal, learningContext) : null;
+  if (reusedSkill) pending.skillReuseKey = reusedSkill.key;
   if (receiptOutput) {
     const { npc: actor, inventory: owned } = current.snapshot;
     const stillNeeded = acquiredResource === 'Nail'
@@ -1157,7 +1186,8 @@ async function act(agent) {
     agent.recipeRetryAt.set(action.action, Date.now() + 120000);
   }
   if (goal === 'approach_timber_source') agent.nextTimberApproachAt = Date.now() + 90000;
-  if (receiptOutput || dressingRecipe || ['produce_build_material', 'approach_timber_source'].includes(goal)) {
+  if (receiptOutput || dressingRecipe || ['produce_build_material', 'approach_timber_source'].includes(goal)
+    || pending.skillReuseKey) {
     await rememberSupply(agent, null, null, npc, null, pending);
   }
   const kind = constructionSteps[goal];
@@ -1375,10 +1405,35 @@ async function readStrategicMemory(file) {
   }
 }
 
+function experientialIdentityKey(agent, npc) {
+  if (!agent.slot || !npc?.name || !npc?.classname) return null;
+  return JSON.stringify([agent.slot, npc.name, npc.classname]);
+}
+
+function experientialWorkflowKey(agent, pending, domain) {
+  const plan = agent.goalPlan;
+  if (plan?.status === 'active' && plan.projectId && plan.stage) {
+    return `plan:${plan.projectId}:${plan.stage}`;
+  }
+  const partnerSlot = pending?.site?.target ?? pending?.target;
+  if (domain === 'cooperation' && typeof partnerSlot === 'string' && partnerSlot) {
+    return `partner:${agent.team}:${partnerSlot}`;
+  }
+  const building = pending?.building ?? agent.lastBuilding ?? agent.candidateBuilding;
+  if (Number.isFinite(building?.x) && Number.isFinite(building?.z)) {
+    return `building:${building.x}:${building.z}`;
+  }
+  const site = pending?.site;
+  if (domain === 'survival' && Number.isFinite(site?.x) && Number.isFinite(site?.z)) {
+    return `survival-site:${site.x}:${site.z}`;
+  }
+  return null;
+}
+
 async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction = null, previousMemory) {
   const file = strategicMemoryPath(agent.slot);
   const previous = previousMemory ?? (await readStrategicMemory(file)) ?? {};
-  const skillPending = pendingAction ?? previous.pendingAction;
+  const skillPending = pendingAction ?? (receipt ? agent.pending : previous.pendingAction);
   const history = Array.isArray(previous.recent) ? previous.recent : [];
   const event = receipt && { id: receipt.id, status: receipt.status, goal, detail, x: npc.pos_x, z: npc.pos_z, at: Date.now() };
   const expeditionRoutes = learnExpeditionRoutes && receipt
@@ -1386,15 +1441,7 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
     : previous.expeditionRoutes;
   let experientialMemory = normalizeExperientialMemory(previous.experientialMemory);
   if (receipt) {
-    const domain = goal.includes('survival') || goal.includes('dressing') || ['drink_well', 'gather_survival_supply'].includes(goal)
-      ? 'survival'
-      : goal.includes('resource') || ['pickup', 'search_building', 'seek_base_material', 'collect_recipe_output', 'unpack_resource_box'].includes(goal)
-        ? 'resource'
-        : goal.includes('clan') || goal.includes('handoff') || goal.includes('deliver')
-          ? 'cooperation'
-          : goal.includes('wall') || goal.includes('floor') || goal.includes('foundation') || goal.includes('hq')
-            ? 'construction'
-            : 'navigation';
+    const domain = experientialDomainForGoal(goal);
     const action = receipt.action ?? skillPending?.site?.action ?? 'move_to';
     experientialMemory = recordExperience(experientialMemory, {
       receiptId: receipt.id,
@@ -1403,14 +1450,16 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
       action,
       outcome: receipt.status,
       context: { team: agent.team, slot: agent.slot, name: npc.name, classname: npc.classname,
-        partnerSlot: skillPending?.site?.target ?? skillPending?.target ?? null },
+        partnerSlot: skillPending?.site?.target ?? skillPending?.target ?? null,
+        identityKey: experientialIdentityKey(agent, npc),
+        workflowKey: experientialWorkflowKey(agent, skillPending, domain) },
     }, event.at);
+    if (skillPending?.skillReuseKey) {
+      experientialMemory = recordSkillReuse(experientialMemory, skillPending.skillReuseKey,
+        receipt.id, receipt.status, event.at);
+    }
     if (receipt.status === 'done') {
-      const sequence = ['move_to', action];
-      experientialMemory = discoverSkill(experientialMemory, sequence, {
-        receiptId: receipt.id,
-        outcome: 'done',
-      }, event.at);
+      experientialMemory = discoverSkill(experientialMemory, receipt.id, event.at);
     }
   }
   await savePlannerJson(file, {
@@ -1424,6 +1473,7 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
     nextGroundRecipeAt: agent.nextGroundRecipeAt,
     nextPileApproachAt: agent.nextPileApproachAt,
   }, true);
+  agent.experientialMemory = experientialMemory;
   if (learnExpeditionRoutes) agent.expeditionRoutes = expeditionRoutes;
   if (receipt?.status === 'done') {
     agent.lastFind = event;
@@ -1607,7 +1657,7 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
       break;
     }
     for (const agent of admitted) {
-      try { await act(agent); } catch (error) { console.error(agent.slot + ': ' + error.message); }
+      try { await act(agent, admitted); } catch (error) { console.error(agent.slot + ': ' + error.message); }
     }
   }
   const grouped = Object.groupBy(outcomes.values(), outcome => outcome);
@@ -1682,7 +1732,7 @@ if (!apply) {
       try { await respawnIfDead(agent, serverEpoch); } catch (error) { console.error(agent.slot + " respawn: " + error.message); }
     }
     for (const agent of [...expeditionAnchors, ...active]) {
-      try { await act(agent); } catch (error) { console.error(agent.slot + ': ' + error.message); }
+      try { await act(agent, active); } catch (error) { console.error(agent.slot + ': ' + error.message); }
       await delay(120);
     }
     const now = Date.now();

@@ -8,6 +8,8 @@ import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordEx
   sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
+import { discoverSkill, emptyExperientialMemory, recordExperience, recordSkillReuse }
+  from './sgc_experiential_memory.mjs';
 import { verifyRouteRecovery } from './fixtures/sgc_route_recovery_probe.mjs';
 
 function expeditionMove(id, site, searchKey, status, detail = '') {
@@ -145,6 +147,179 @@ test('profile differences change the ordering of the same eligible actions', () 
   const diplomat = { ...profile, ratings: { ...profile.ratings, explore: 1, social: 5 } };
   assert.deepEqual(rankGoals(goals, explorer), ['patrol', 'greet_survivor']);
   assert.deepEqual(rankGoals(goals, diplomat), ['greet_survivor', 'patrol']);
+});
+
+test('a repeated receipt-backed skill improves a deterministic learning-on control experiment', () => {
+  let memory = emptyExperientialMemory();
+  const identityKey = 'sgcworld01|Survivor|SurvivorM_Mirek';
+  const workflowKey = 'building:12:34';
+  for (const [receiptId, key, action, at] of [
+    ['skill-1a', 'search_building', 'move_to', 1000],
+    ['skill-1b', 'gather_weapon', 'pickup', 2000],
+    ['skill-2a', 'search_building', 'move_to', 3000],
+    ['skill-2b', 'gather_weapon', 'pickup', 4000],
+    ['reuse-context', 'search_building', 'move_to', 5000],
+  ]) {
+    memory = recordExperience(memory, {
+      receiptId, domain: 'resource', key, action, outcome: 'done',
+      context: { slot: 'sgcworld01', identityKey, workflowKey },
+    }, at);
+    memory = discoverSkill(memory, receiptId, at);
+  }
+  memory = { ...memory, facts: {} };
+  const baseline = agentProfile('sgcworld01');
+  const profile = {
+    ...baseline,
+    ratings: { ...baseline.ratings, explore: 3, pvp: 3 },
+    traits: { ...baseline.traits, curiosity: 50, ambition: 50 },
+  };
+  const goals = ['patrol', 'gather_weapon'];
+  const context = { slot: 'sgcworld01', identityKey, workflowKey, now: 5000 };
+  assert.deepEqual(rankGoals(goals, profile, emptyExperientialMemory(), {}, [], context),
+    ['patrol', 'gather_weapon']);
+  assert.deepEqual(rankGoals(goals, profile, memory, {}, [], context),
+    ['gather_weapon', 'patrol']);
+  assert.deepEqual(rankGoals(goals, profile, memory, {}, [], {
+    ...context, identityKey: 'sgcworld01|Replacement|SurvivorF_Rebecca',
+  }), ['patrol', 'gather_weapon']);
+  assert.deepEqual(rankGoals(goals, profile, memory, {}, [], {
+    ...context, workflowKey: 'building:99:99',
+  }), ['patrol', 'gather_weapon']);
+
+  const oracle = (goal, trial) => goal === 'gather_weapon' ? trial < 9 : trial < 4;
+  const skillKey = memory.skills.find(skill =>
+    skill.goalSequence.join('>') === 'search_building>gather_weapon').key;
+  let learningSuccesses = 0;
+  let controlSuccesses = 0;
+  for (let trial = 0; trial < 10; trial++) {
+    const controlGoal = rankGoals(goals, profile, emptyExperientialMemory())[0];
+    const decisionContext = { ...context, now: 6000 + trial * 100 };
+    const learningGoal = rankGoals(goals, profile, { ...memory, facts: {} }, {}, [], decisionContext)[0];
+    if (oracle(controlGoal, trial)) controlSuccesses++;
+    const outcome = oracle(learningGoal, trial) ? 'done' : 'failed';
+    if (outcome === 'done') learningSuccesses++;
+    const receiptId = 'skill-reuse-' + trial;
+    memory = recordExperience(memory, {
+      receiptId, domain: 'resource', key: learningGoal,
+      action: learningGoal === 'gather_weapon' ? 'pickup' : 'move_to', outcome,
+      context: { slot: 'sgcworld01', identityKey, workflowKey },
+    }, decisionContext.now);
+    if (learningGoal === 'gather_weapon') {
+      memory = recordSkillReuse(memory, skillKey, receiptId, outcome, decisionContext.now);
+    }
+    const nextStepId = 'skill-next-search-' + trial;
+    memory = recordExperience(memory, {
+      receiptId: nextStepId, domain: 'resource', key: 'search_building', action: 'move_to', outcome: 'done',
+      context: { slot: 'sgcworld01', identityKey, workflowKey },
+    }, decisionContext.now + 1);
+    memory = discoverSkill(memory, nextStepId, decisionContext.now + 1);
+  }
+  assert.equal(learningSuccesses, 9);
+  assert.equal(controlSuccesses, 4);
+});
+
+test('aggregated experience does not cross a survivor replacement boundary', () => {
+  let memory = emptyExperientialMemory();
+  const firstIdentity = 'sgcworld01|First|SurvivorM_Mirek';
+  const replacementIdentity = 'sgcworld01|Replacement|SurvivorF_Rebecca';
+  for (let i = 0; i < 5; i++) {
+    memory = recordExperience(memory, {
+      receiptId: 'scoped-' + i,
+      domain: 'resource',
+      key: 'gather_weapon',
+      action: 'pickup',
+      outcome: 'done',
+      context: { slot: 'sgcworld01', identityKey: firstIdentity },
+    }, 1000 + i);
+  }
+  const baseline = agentProfile('sgcworld01');
+  const profile = {
+    ...baseline,
+    ratings: { ...baseline.ratings, explore: 3, pvp: 3 },
+    traits: { ...baseline.traits, curiosity: 50, ambition: 50 },
+  };
+  const goals = ['patrol', 'gather_weapon'];
+  assert.deepEqual(rankGoals(goals, profile, memory, {}, [], {
+    slot: 'sgcworld01', identityKey: firstIdentity,
+  }), ['gather_weapon', 'patrol']);
+  assert.deepEqual(rankGoals(goals, profile, memory, {}, [], {
+    slot: 'sgcworld01', identityKey: replacementIdentity,
+  }), ['patrol', 'gather_weapon']);
+});
+
+test('verified competence forms a reversible specialization only when clan demand and an eligible task exist', () => {
+  let memory = emptyExperientialMemory();
+  for (let i = 0; i < 6; i++) {
+    memory = recordExperience(memory, {
+      receiptId: 'profession-' + i,
+      domain: 'resource',
+      key: 'gather_weapon',
+      action: 'pickup',
+      outcome: i < 4 ? 'done' : 'failed',
+    }, 1000 + i);
+  }
+  const baseline = agentProfile('sgcworld01');
+  const balanced = {
+    ...baseline,
+    ratings: { ...baseline.ratings, explore: 3, pvp: 3, survival: 3 },
+    traits: { ...baseline.traits, curiosity: 50, ambition: 50 },
+  };
+  const goals = ['patrol', 'gather_weapon'];
+  const originalMemory = JSON.stringify(memory);
+  const originalGoals = [...goals];
+  const noDemand = rankGoals(goals, balanced, memory, { resource: 0 });
+  const specialized = rankGoals(goals, balanced, memory, { resource: 3 });
+  assert.deepEqual(noDemand, ['patrol', 'gather_weapon']);
+  assert.deepEqual(specialized, ['gather_weapon', 'patrol']);
+  assert.deepEqual(rankGoals(['patrol', 'greet_survivor'], balanced, memory, { resource: 3 }),
+    ['patrol', 'greet_survivor']);
+
+  const explorer = {
+    ...balanced,
+    ratings: { ...balanced.ratings, explore: 5, pvp: 1 },
+  };
+  assert.deepEqual(rankGoals(goals, explorer, memory, { resource: 3 }), ['patrol', 'gather_weapon']);
+  assert.deepEqual(rankGoals(goals, balanced, emptyExperientialMemory(), { resource: 3 }), ['patrol', 'gather_weapon']);
+  assert.equal(JSON.stringify(memory), originalMemory);
+  assert.deepEqual(goals, originalGoals);
+});
+
+test('two active peer memories change only a demanded same-clan decision', () => {
+  const baseline = agentProfile('sgcworld01');
+  const profile = {
+    ...baseline,
+    ratings: { ...baseline.ratings, explore: 3, pvp: 3, survival: 3 },
+    traits: { ...baseline.traits, curiosity: 50, ambition: 50 },
+  };
+  const makePeer = slot => {
+    let memory = emptyExperientialMemory();
+    const identityKey = slot + '|Survivor|SurvivorM_Mirek';
+    for (let i = 0; i < 5; i++) {
+      memory = recordExperience(memory, {
+        receiptId: slot + '-shared-' + i,
+        domain: 'resource',
+        key: 'gather_weapon',
+        action: 'pickup',
+        outcome: 'done',
+        context: { slot, identityKey },
+      }, Date.now() - 5000 + i);
+    }
+    return { slot, identityKey, memory, observedAt: Date.now() };
+  };
+  const goals = ['patrol', 'gather_weapon'];
+  const peers = [makePeer('sgcworld02'), makePeer('sgcworld03')];
+  const controlDecision = rankGoals(goals, profile, emptyExperientialMemory(), { resource: 3 })[0];
+  const noDemandDecision = rankGoals(goals, profile, emptyExperientialMemory(), { resource: 0 }, peers)[0];
+  const groupDecision = rankGoals(goals, profile, emptyExperientialMemory(), { resource: 3 }, peers)[0];
+  assert.equal(controlDecision, 'patrol');
+  assert.equal(noDemandDecision, 'patrol');
+  assert.equal(groupDecision, 'gather_weapon');
+
+  const oracle = (goal, trial) => goal === 'gather_weapon' ? trial < 9 : trial < 4;
+  const groupSuccesses = Array.from({ length: 10 }, (_, trial) => oracle(groupDecision, trial)).filter(Boolean).length;
+  const controlSuccesses = Array.from({ length: 10 }, (_, trial) => oracle(controlDecision, trial)).filter(Boolean).length;
+  assert.equal(groupSuccesses, 9);
+  assert.equal(controlSuccesses, 4);
 });
 
 test('only a matching terminal server receipt can become a recorded outcome', () => {

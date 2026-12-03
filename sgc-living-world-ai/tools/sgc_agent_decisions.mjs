@@ -1,4 +1,4 @@
-import { developedProfile, learnedGoalUtility } from './sgc_experiential_memory.mjs';
+import { corroboratedGoalUtility, developedProfile, learnedGoalUtility } from './sgc_experiential_memory.mjs';
 
 export function terminalReceipt(pending, command) {
   if (!pending?.id || pending.id !== command?.id || !['done', 'failed'].includes(command.status)) return null;
@@ -144,8 +144,67 @@ export function survivalGoal(survival, actions) {
   return searchGoals.find(goal => actions.has(goal)) ?? null;
 }
 
-export function rankGoals(goals, profile, experientialMemory) {
-  const developed = developedProfile(profile, experientialMemory);
+const specializationGoalDomains = {
+  construction: new Set(['place_clan_hq', 'approach_clan_site', 'place_clan_foundation', 'approach_foundation',
+    'finish_clan_floor', 'approach_floor', 'place_clan_wall', 'approach_wall', 'finish_clan_wall',
+    'approach_wall_finish', 'place_clan_window', 'approach_window', 'finish_clan_window', 'approach_window_finish']),
+  resource: new Set(['gather_supply', 'gather_weapon', 'gather_ammo', 'loot_airdrop', 'search_building',
+    'gather_clan_hq_material', 'gather_foundation_material', 'gather_floor_material', 'gather_wall_material',
+    'gather_window_material', 'gather_resource_box', 'gather_recipe_input', 'produce_build_material',
+    'collect_recipe_output', 'unpack_resource_box', 'gather_camp_material', 'gather_mission_supply']),
+  navigation: new Set(['patrol', 'approach_raid_entry', 'raid_bs_entry', 'seek_base_material', 'approach_timber_source']),
+  cooperation: new Set(['deliver_clan_material', 'approach_clan_handoff']),
+  social: new Set(['greet_survivor']),
+};
+
+function specializationFor(goals, scores, experientialMemory, clanDemand, identityKey, identityScoped) {
+  const opportunities = new Map();
+  for (const goal of goals) {
+    const domain = specializationDomainForGoal(goal);
+    if (!domain) continue;
+    const domainOpportunities = opportunities.get(domain) ?? [];
+    domainOpportunities.push(goal);
+    opportunities.set(domain, domainOpportunities);
+  }
+
+  let best;
+  for (const [domain, available] of opportunities) {
+    const demand = clanDemand?.[domain];
+    const facts = experientialMemory?.facts?.[domain];
+    if (!Number.isFinite(demand) || demand <= 0 || !Array.isArray(facts)) continue;
+
+    let successes = 0;
+    let failures = 0;
+    for (const fact of facts) {
+      if (identityScoped && fact.identityKey !== identityKey) continue;
+      if (Number.isSafeInteger(fact?.successes) && fact.successes >= 0) successes += fact.successes;
+      if (Number.isSafeInteger(fact?.failures) && fact.failures >= 0) failures += fact.failures;
+    }
+    const observations = successes + failures;
+    if (observations < 4 || successes <= failures) continue;
+
+    const preference = Math.min(1, Math.max(0,
+      available.reduce((sum, goal) => sum + Math.max(0, scores[goal] ?? 20), 0) / available.length / 32));
+    const confidence = Math.min(1, observations / 8);
+    const competence = successes / observations;
+    const score = competence * confidence * preference * Math.min(1, demand / 3);
+    if (score < 0.2 || (best && score <= best.score)) continue;
+    best = { domain, score };
+  }
+  return best;
+}
+
+function specializationDomainForGoal(goal) {
+  for (const [domain, domainGoals] of Object.entries(specializationGoalDomains)) {
+    if (domainGoals.has(goal)) return domain;
+  }
+  return null;
+}
+
+export function rankGoals(goals, profile, experientialMemory, clanDemand = {}, peerMemories = [], learningContext = {}) {
+  const identityScoped = Boolean(learningContext.slot);
+  const developed = developedProfile(profile, experientialMemory,
+    identityScoped ? learningContext.identityKey ?? null : undefined);
   const { ratings, traits } = developed;
   const scores = {
     patrol: ratings.explore * 6 + traits.curiosity / 10,
@@ -164,9 +223,29 @@ export function rankGoals(goals, profile, experientialMemory) {
     if (goal === 'greet_survivor') return 'social';
     return 'construction';
   };
-  return [...goals].sort((first, second) => {
-    const firstScore = (scores[first] ?? 20) + learnedGoalUtility(experientialMemory, domainForGoal(first), first) * 6;
-    const secondScore = (scores[second] ?? 20) + learnedGoalUtility(experientialMemory, domainForGoal(second), second) * 6;
+  const candidates = [...goals];
+  const specialization = specializationFor(candidates, scores, experientialMemory, clanDemand,
+    learningContext.identityKey, identityScoped);
+  const sharedBonuses = new Map();
+  const sharedBonus = goal => {
+    if (sharedBonuses.has(goal)) return sharedBonuses.get(goal);
+    const domain = specializationDomainForGoal(goal);
+    const bonus = !domain || !(clanDemand?.[domain] > 0)
+      ? 0 : corroboratedGoalUtility(peerMemories, domain, goal) * 6;
+    sharedBonuses.set(goal, bonus);
+    return bonus;
+  };
+  return candidates.sort((first, second) => {
+    const firstBonus = specialization && specializationGoalDomains[specialization.domain].has(first)
+      ? Math.min(4, specialization.score * 8) : 0;
+    const secondBonus = specialization && specializationGoalDomains[specialization.domain].has(second)
+      ? Math.min(4, specialization.score * 8) : 0;
+    const firstScore = (scores[first] ?? 20)
+      + learnedGoalUtility(experientialMemory, domainForGoal(first), first, learningContext) * 6
+      + firstBonus + sharedBonus(first);
+    const secondScore = (scores[second] ?? 20)
+      + learnedGoalUtility(experientialMemory, domainForGoal(second), second, learningContext) * 6
+      + secondBonus + sharedBonus(second);
     return secondScore - firstScore;
   });
 }

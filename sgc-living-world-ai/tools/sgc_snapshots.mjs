@@ -34,18 +34,25 @@ export function rosterRecoveryHold(entry, slotState) {
 
 export function observedSurvivorLifecycle(npc, fresh) {
   if (!fresh) return 'stale';
+  if (![true, false, 1, 0].includes(npc.spawned) || ![true, false, 1, 0].includes(npc.alive)) return 'unconfirmed';
   if (npc.spawned && npc.alive) return 'physical';
   if (npc.spawned && !npc.alive && npc.health === 0) return 'engine_reported_dead';
   if (!npc.spawned && !npc.alive) return 'unspawned';
   return 'unconfirmed';
 }
 
-export async function readSurvivorSnapshot(path, wait = delay) {
+export function currentSurvivorDeath(entry, serverEpoch, now = Date.now()) {
+  return rosterSnapshotState(entry, serverEpoch, now) === 'current'
+    && observedSurvivorLifecycle(entry.snapshot.npc, true) === 'engine_reported_dead';
+}
+
+export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
   let sawUnreadable = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       // Read the timestamp first so a rewrite cannot make older content look newer.
       const file = await stat(path);
+      onReadAttempt?.();
       const json = await readFile(path, 'utf8');
       const snapshot = JSON.parse(json.replace(/^\uFEFF/, ''));
       const alive = snapshot?.npc?.alive;

@@ -3,7 +3,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { currentSurvivorDeath, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 
 test('roster recovery distinguishes previous server snapshots from a stalled or unreadable current slot', () => {
   const epoch = 180000;
@@ -58,20 +58,24 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
   const complete = { uptime: 10, npc: { alive: 1 } };
   await writeFile(path, '{"npc":');
   const waits = [];
+  let attempts = 0;
+  const countAttempt = () => { attempts += 1; };
   const read = await readSurvivorSnapshot(path, async milliseconds => {
     waits.push(milliseconds);
     await writeFile(path, JSON.stringify(complete));
-  });
+  }, countAttempt);
   assert.deepEqual(read.snapshot, complete);
   assert.ok(Number.isFinite(read.written));
   assert.deepEqual(waits, [40]);
+  assert.equal(attempts, 2);
 
   await writeFile(path, '\uFEFF' + JSON.stringify({ uptime: 11, npc: { alive: 0 } }));
   assert.equal((await readSurvivorSnapshot(path)).snapshot.npc.alive, 0);
   await writeFile(path, '{}');
   assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   assert.equal(await readSurvivorSnapshot(path, () => unlink(path)), undefined);
-  assert.equal(await readSurvivorSnapshot(path, async () => {}), null);
+  assert.equal(await readSurvivorSnapshot(path, async () => {}, countAttempt), null);
+  assert.equal(attempts, 2);
 });
 
 test('distinguishes fresh engine-reported corpses from unavailable and stale survivors', () => {
@@ -81,5 +85,19 @@ test('distinguishes fresh engine-reported corpses from unavailable and stale sur
   assert.equal(observedSurvivorLifecycle({ spawned: 0, alive: 0, health: 0 }, true), 'unspawned');
   assert.equal(observedSurvivorLifecycle({ spawned: 1, alive: 0, health: 34 }, true), 'unconfirmed');
   assert.equal(observedSurvivorLifecycle({ spawned: 0, alive: 1, health: 100 }, true), 'unconfirmed');
+  assert.equal(observedSurvivorLifecycle({ alive: 0, health: 0 }, true), 'unconfirmed');
   assert.equal(observedSurvivorLifecycle({ spawned: 1, alive: 1, health: 100 }, true), 'physical');
+});
+
+test('replacement death evidence must be fresh, from this boot, and contain a zero-health spawned body', () => {
+  const epoch = 180000;
+  const now = 240000;
+  const dead = (written, uptime, npc = { spawned: 1, alive: 0, health: 0 }) => ({ written, snapshot: { uptime, npc } });
+  assert.equal(currentSurvivorDeath(dead(239000, 59), epoch, now), true);
+  assert.equal(currentSurvivorDeath(dead(239000, 120), epoch, now), false);
+  assert.equal(currentSurvivorDeath(dead(232000, 52), epoch, now), false);
+  assert.equal(currentSurvivorDeath(dead(240001, 60), epoch, now), false);
+  assert.equal(currentSurvivorDeath(dead(239000, 59, { spawned: 0, alive: 0, health: 0 }), epoch, now), false);
+  assert.equal(currentSurvivorDeath(dead(239000, 59, { spawned: 1, alive: 0, health: 20 }), epoch, now), false);
+  assert.equal(currentSurvivorDeath(null, epoch, now), false);
 });

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { discoverSkill, emptyExperientialMemory, recordExperience, skillForGoal }
+  from './sgc_experiential_memory.mjs';
 
 const tools = ['sgc_world_population', 'sgc_agent_profiles', 'sgc_agent_decisions', 'sgc_expeditions', 'sgc_experiential_memory',
   'sgc_goal_plan', 'sgc_reasoning', 'sgc_snapshots', 'sgc_resource_knowledge', 'sgc_settlements', 'sgc_trader_directory'];
@@ -182,7 +184,8 @@ test('the planner resumes a cold settlement project and keeps unverified constru
   }
 });
 
-async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRouteReceipt = false, craftDressing = false) {
+async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRouteReceipt = false, craftDressing = false,
+  learnedCompetingSkill = false) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-wall-supply-'));
   const bridge = join(root, 'profiles', 'IsuSurvivor');
@@ -220,6 +223,30 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   const now = Date.now();
   const team = 'sgc-squad-1';
   const slot = 'sgcworld01';
+  const identityKey = JSON.stringify([slot, 'Planner supply fixture', 'SurvivorF_Rebecca']);
+  const workflowKey = `plan:${team}:settlement:wallFrames`;
+  let experientialMemory = emptyExperientialMemory();
+  if (learnedCompetingSkill) {
+    for (let sequence = 0; sequence < 2; sequence++) {
+      const at = now - 1000 + sequence * 10;
+      experientialMemory = recordExperience(experientialMemory, {
+        receiptId: 'skill-search-' + sequence, domain: 'resource', key: 'search_building', action: 'move_to',
+        outcome: 'done', context: { slot, identityKey, workflowKey },
+      }, at);
+      experientialMemory = recordExperience(experientialMemory, {
+        receiptId: 'skill-weapon-' + sequence, domain: 'resource', key: 'gather_weapon', action: 'pickup',
+        outcome: 'done', context: { slot, identityKey, workflowKey },
+      }, at + 1);
+      experientialMemory = discoverSkill(experientialMemory, 'skill-weapon-' + sequence, at + 1);
+    }
+    experientialMemory = recordExperience(experientialMemory, {
+      receiptId: 'skill-reuse-setup', domain: 'resource', key: 'search_building', action: 'move_to',
+      outcome: 'done', context: { slot, identityKey, workflowKey },
+    }, now);
+    assert.ok(skillForGoal(experientialMemory, 'resource', 'gather_weapon', {
+      slot, identityKey, workflowKey, now,
+    }));
+  }
   const priorAction = { id: 'fixture-prior-supply', goal: 'seek_base_material',
     routeOrigin: { x: 120, z: 150 }, site: { action: 'move_to', x: 148, z: 150 } };
   const replayRoutes = replayRouteReceipt ? [{
@@ -232,7 +259,7 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   const snapshot = {
     uptime: 180,
     npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: 5000, ...(bleeding && { bleeding: true }),
-      name: 'Planner supply fixture',
+      name: 'Planner supply fixture', ...(learnedCompetingSkill && { classname: 'SurvivorF_Rebecca' }),
       sgc_team: team, sgc_faction: 'raiders', pos_x: 147.8, pos_y: 1, pos_z: 150 },
     command: { id: priorAction.id, status: 'done', action: 'move_to', detail: 'Expedition approach — fixture' },
     inventory: [
@@ -259,7 +286,7 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
       projectId: team + ':settlement', objective: 'establish_settlement', stage: 'wallFrames',
       status: 'active', startedAt: now - 120000, failures: 0, missing: [],
       history: [{ status: 'active', reason: 'Fixture stage active.', at: now - 120000 }],
-    }, recent: [], pendingAction: priorAction, expeditionRoutes: replayRoutes }],
+    }, recent: [], pendingAction: priorAction, expeditionRoutes: replayRoutes, experientialMemory }],
     ['profiles/IsuSurvivor/sgc_construction_' + team + '.json', { version: 1, members: [slot], freeBuild: true, completed }],
     ['profiles/IsuSurvivor/sgc_reservations_' + team + '.json', { version: 1, reservations: [] }],
     [mission + '/storage_1/expansion/ai/SGC_birgit/group.bin', 'fixture archive']);
@@ -296,6 +323,11 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   }
 
   assert.ok(command, log || 'Planner did not issue a wall-supply action.');
+  if (!stockDressing) {
+    const savedMemory = await readJson(join(bridge, 'sgc_world_memory_' + slot + '.json'));
+    assert.equal(savedMemory.experientialMemory.episodes.length, 1);
+    assert.deepEqual(savedMemory.experientialMemory.skills, []);
+  }
   if (stockDressing) {
     assert.equal(command.action, craftDressing ? 'sgc_cut_spare_rags' : 'pickup', log);
     assert.equal(command.text, craftDressing ? shirt.classname : 'BandageDressing', log);
@@ -452,6 +484,8 @@ test('a planner restart does not relearn a replayed non-latest route receipt', {
   t => runWallSupplyFixture(t, false, false, true));
 test('the planner pauses its saved construction stage while bleeding and resumes after treatment', { timeout: 55000 },
   t => runWallSupplyFixture(t, true, true));
+test('a verified resource skill cannot displace urgent bleeding treatment', { timeout: 55000 },
+  t => runWallSupplyFixture(t, true, true, false, false, true));
 test('the bleeding planner crafts and separately picks up rags before resuming the saved project', { timeout: 55000 },
   t => runWallSupplyFixture(t, true, true, false, true));
 
