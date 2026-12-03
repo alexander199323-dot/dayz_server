@@ -126,6 +126,14 @@ test('short stalled construction approaches retain a waypoint outside the failur
     const secondRetry = constructionRouteWaypoint(start, destination, failedRetry, 1200);
     assert.ok(secondRetry, `a ${remaining} m approach should still have a second recovery waypoint`);
     assert.ok(Math.hypot(secondRetry.x - retry.x, secondRetry.z - retry.z) > 9);
+
+    const failedSecondRetry = rememberWaypointFailure(failedRetry, start, secondRetry,
+      '45s ohne Fortschritt, dist=18', undefined, 1200);
+    const thirdRetry = constructionRouteWaypoint(start, destination, failedSecondRetry, 1300);
+    assert.ok(thirdRetry, `a ${remaining} m approach should keep recovering after both first detours stall`);
+    assert.ok(Math.hypot(thirdRetry.x - start.x, thirdRetry.z - start.z) > 30);
+    assert.ok(failedSecondRetry.every(point =>
+      Math.hypot(thirdRetry.x - point.x, thirdRetry.z - point.z) > 9));
   }
 });
 

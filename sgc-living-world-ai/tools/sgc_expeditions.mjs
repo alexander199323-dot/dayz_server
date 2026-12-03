@@ -91,7 +91,10 @@ export function constructionRouteWaypoint(origin, destination, avoidance, now, r
   const recoveryOffset = Math.min(range * 0.45, Math.max(18, remaining * 0.75));
   const offsets = [0, 0.12, -0.12, 0.24, -0.24, 0.44, -0.44]
     .map(ratio => Math.sign(ratio) * Math.min(range * 0.45, remaining * Math.abs(ratio)));
-  offsets.push(recoveryOffset, -recoveryOffset);
+  for (const candidate of [recoveryOffset, 18, 36, 54]) {
+    const offset = Math.min(range * 0.45, candidate);
+    if (offset > 0 && !offsets.includes(offset) && !offsets.includes(-offset)) offsets.push(offset, -offset);
+  }
   for (const offset of offsets) {
     const leg = Math.min(remaining, Math.sqrt(Math.max(0, range * range - offset * offset)));
     const waypoint = {
