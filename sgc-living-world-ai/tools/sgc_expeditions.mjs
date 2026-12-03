@@ -76,6 +76,28 @@ export function routeLeg(origin, destination, range) {
     z: origin.z + (destination.z - origin.z) * stride };
 }
 
+export function constructionRouteWaypoint(origin, destination, avoidance, now, range = 750) {
+  if (![origin?.x, origin?.z, destination?.x, destination?.z, now, range].every(Number.isFinite) || range <= 0) return null;
+  const dx = destination.x - origin.x;
+  const dz = destination.z - origin.z;
+  const remaining = Math.hypot(dx, dz);
+  if (remaining <= 1) return { x: destination.x, y: 0, z: destination.z };
+  const directionX = dx / remaining;
+  const directionZ = dz / remaining;
+  const offsets = [0, 0.12, -0.12, 0.24, -0.24, 0.44, -0.44]
+    .map(ratio => Math.sign(ratio) * Math.min(range * 0.45, remaining * Math.abs(ratio)));
+  for (const offset of offsets) {
+    const leg = Math.min(remaining, Math.sqrt(Math.max(0, range * range - offset * offset)));
+    const waypoint = {
+      x: origin.x + directionX * leg - directionZ * offset,
+      y: 0,
+      z: origin.z + directionZ * leg + directionX * offset,
+    };
+    if (waypointAvailable(avoidance, origin, waypoint, now)) return waypoint;
+  }
+  return null;
+}
+
 export function rememberWaypointFailure(records, origin, waypoint, detail, profile, now) {
   if (typeof detail !== 'string' || ![origin?.x, origin?.z, waypoint?.x, waypoint?.z].every(Number.isFinite)) return records;
   const kind = navigationFailureKind(detail);

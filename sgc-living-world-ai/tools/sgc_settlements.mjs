@@ -1,5 +1,6 @@
 function materialQuantity(item) {
-  if ((item.classname === 'Paper' || item.classname === 'BurlapSack') && item.quantity === 0) return 1;
+  if (item.classname === 'BurlapSack') return 1;
+  if (item.classname === 'Paper' && item.quantity === 0) return 1;
   return Number.isFinite(item.quantity) ? Math.max(0, item.quantity) : 0;
 }
 
@@ -265,6 +266,12 @@ export function constructionProgress(project) {
   const roofs = completed.filter(step => step.kind === 'roof');
   return { headquarters, frames, floors, wallFrames, walls, windowFrames, windows, doorwayFrames, doorways, doors,
     roofFrames, roofs };
+}
+
+export function shouldAdvanceSettlementSite(project, goal) {
+  if (!project || project.pendingPlacement) return false;
+  if (goal === 'place_clan_hq') return true;
+  return goal === 'place_clan_foundation' && project.freeBuild && constructionProgress(project).frames.length === 0;
 }
 
 export function settlementStage({ headquarters, frames, floors, wallFrames = 0, walls = 0,

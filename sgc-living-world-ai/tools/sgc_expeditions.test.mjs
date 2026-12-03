@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { nextExpeditionStep, recordExpeditionRoute, routeLeg } from './sgc_expeditions.mjs';
+import { constructionRouteWaypoint, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg } from './sgc_expeditions.mjs';
 
 const origin = { x: 0, z: 0 };
 
@@ -79,6 +79,34 @@ test('learning-enabled planning prefers a repeatedly successful route over the n
 
   assert.deepEqual(control, { x: 80, y: 0, z: 0 });
   assert.deepEqual(learned, { x: 0, y: 0, z: 80 });
+});
+
+test('construction approaches use bounded legs and choose a different waypoint after a stall', () => {
+  const destination = { x: 5000, z: 0 };
+  const first = constructionRouteWaypoint(origin, destination, [], 1000);
+  assert.deepEqual(first, { x: 750, y: 0, z: 0 });
+
+  let current = origin;
+  let legs = 0;
+  while (Math.hypot(destination.x - current.x, destination.z - current.z) > 1 && legs < 10) {
+    const waypoint = constructionRouteWaypoint(current, destination, [], 1000 + legs);
+    assert.ok(waypoint);
+    assert.ok(Math.hypot(waypoint.x - current.x, waypoint.z - current.z) <= 750);
+    current = waypoint;
+    legs++;
+  }
+  assert.deepEqual(current, { x: destination.x, y: 0, z: destination.z });
+
+  const failed = rememberWaypointFailure([], origin, first, '45s ohne Fortschritt, dist=750', undefined, 1000);
+  const alternate = constructionRouteWaypoint(origin, destination, failed, 1100);
+  assert.notDeepEqual(alternate, first);
+  assert.ok(Math.hypot(alternate.x - origin.x, alternate.z - origin.z) <= 750);
+  assert.ok(alternate.x > origin.x);
+
+  const second = constructionRouteWaypoint(first, destination, [], 1200);
+  assert.ok(Math.hypot(second.x - first.x, second.z - first.z) <= 750);
+  assert.ok(Math.hypot(destination.x - second.x, destination.z - second.z)
+    < Math.hypot(destination.x - first.x, destination.z - first.z));
 });
 
 test('route receipt history remains bounded while unique outcomes continue to accumulate', () => {

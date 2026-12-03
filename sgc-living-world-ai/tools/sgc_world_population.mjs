@@ -4,7 +4,7 @@ import { agentProfile } from './sgc_agent_profiles.mjs';
 import { dressingPickup, hasUsableDressing, modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, shouldConsultModel, summarizePlannerWindow,
   spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt }
   from './sgc_agent_decisions.mjs';
-import { materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
+import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
@@ -17,7 +17,7 @@ import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settleConstructionStep, settleHandoffApproach,
   floorSupplyInventory, planSiteSupply, settlementAdditionalTarget, settlementAttachmentFields,
-  settlementFoundationSite, settlementStage, settlementWallTarget,
+  settlementFoundationSite, settlementStage, settlementWallTarget, shouldAdvanceSettlementSite,
   starterBoxEnclosure, starterBoxAdditionalStages } from './sgc_settlements.mjs';
 import { link, lstat, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -577,7 +577,7 @@ async function act(agent, activeMembers = []) {
         agent.survivalRetries.set(agent.pending.survivalKey, Date.now() + 45000);
         if (agent.survivalRetries.size > 24) agent.survivalRetries.delete(agent.survivalRetries.keys().next().value);
       }
-      if ((['patrol', 'search_building', 'approach_clan_handoff'].includes(receipt.goal) || expeditionOutcome)
+      if ((['patrol', 'search_building', 'approach_clan_handoff', 'approach_clan_site'].includes(receipt.goal) || expeditionOutcome)
         && command.action === 'move_to') {
         agent.waypointAvoidance = rememberWaypointFailure(agent.waypointAvoidance,
           agent.pending.routeOrigin ?? { x: receiptNpc.pos_x, z: receiptNpc.pos_z },
@@ -615,8 +615,7 @@ async function act(agent, activeMembers = []) {
     }
     if (receipt.status === 'failed' && ['approach_clan_site', 'place_clan_hq', 'approach_foundation', 'place_clan_foundation'].includes(receipt.goal)) {
       const project = constructionLedgers.get(agent.team);
-      const firstFreeFrame = project?.freeBuild && !constructionProgress(project).frames.length;
-      if (project && !project.pendingPlacement && (firstFreeFrame || ['approach_clan_site', 'place_clan_hq'].includes(receipt.goal))) {
+      if (shouldAdvanceSettlementSite(project, receipt.goal)) {
         const next = { ...project, siteAttempt: Math.min(24, (project.siteAttempt ?? 0) + 1) };
         await savePlannerJson(constructionPath(agent.team), next);
         constructionLedgers.set(agent.team, next);
@@ -763,7 +762,9 @@ async function act(agent, activeMembers = []) {
         if (isNear) actions.set('place_clan_hq', { action: 'sgc_place_bs_hq', ...site });
         else {
           const approach = { ...site, x: site.x - Math.cos(angle) * 2.5, z: site.z - Math.sin(angle) * 2.5 };
-          actions.set('approach_clan_site', { action: 'move_to', ...approach });
+          const waypoint = constructionRouteWaypoint({ x: npc.pos_x, z: npc.pos_z }, approach,
+            agent.waypointAvoidance, Date.now());
+          if (waypoint) actions.set('approach_clan_site', { action: 'move_to', ...waypoint });
         }
       }
     }
@@ -1161,7 +1162,7 @@ async function act(agent, activeMembers = []) {
   }
   const pending = { id: pickupId, goal, site: action, searchKey, building: agent.candidateBuilding,
     survivalKey: dressingRecipe ? dressingRecipe.key : goal === survival?.goal ? survival.key : undefined };
-  if (goal === 'seek_base_material') {
+  if (action.action === 'move_to') {
     pending.routeOrigin = { x: currentNpc.pos_x, z: currentNpc.pos_z };
   }
   const reusedSkill = !interruption && source === 'rules' && learningOptions[0] === goal

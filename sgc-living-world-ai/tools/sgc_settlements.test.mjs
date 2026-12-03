@@ -5,7 +5,20 @@ import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker,
   reconcileMaterialReservations, recordConstructionReceipt, reserveConstructionStep, reserveMaterial,
   reserveHandoffApproach, reserveMaterialHandoff, settlementOverview, settleConstructionStep, settleHandoffApproach,
   floorSupplyInventory, planSiteSupply, settlementAdditionalTarget, settlementAttachmentFields,
-  settlementFoundationSite, settlementStage, settlementWallTarget, starterBoxEnclosure, verifyMaterialHandoff } from './sgc_settlements.mjs';
+  settlementFoundationSite, settlementStage, settlementWallTarget, shouldAdvanceSettlementSite,
+  starterBoxEnclosure, verifyMaterialHandoff } from './sgc_settlements.mjs';
+
+test('only failed native placement attempts advance the settlement site', () => {
+  const project = { freeBuild: true, completed: [] };
+  assert.equal(shouldAdvanceSettlementSite(project, 'approach_clan_site'), false);
+  assert.equal(shouldAdvanceSettlementSite(project, 'approach_foundation'), false);
+  assert.equal(shouldAdvanceSettlementSite(project, 'place_clan_hq'), true);
+  assert.equal(shouldAdvanceSettlementSite(project, 'place_clan_foundation'), true);
+  assert.equal(shouldAdvanceSettlementSite({ ...project, completed: [{ kind: 'frame' }] },
+    'place_clan_foundation'), false);
+  assert.equal(shouldAdvanceSettlementSite({ ...project, pendingPlacement: { id: 'pending' } },
+    'place_clan_hq'), false);
+});
 
 test('a complete frame bill still stages carried planks to free the blueprint hand', () => {
   const site = { x: 10, z: 20 };
@@ -19,7 +32,7 @@ test('a complete frame bill still stages carried planks to free the blueprint ha
   assert.deepEqual(planSiteSupply(bill, [planks], [{ ...nails, kind: 'item' }], site, stand, 2.5),
     { needed: [bill[1]], haul: planks });
   const roofBill = [{ ClassName: 'BurlapSack', Amount: 2 }];
-  const sacks = [{ classname: 'BurlapSack', quantity: 0, health: 50 }, { classname: 'BurlapSack', quantity: 0, health: 50 }];
+  const sacks = [{ classname: 'BurlapSack', quantity: 0, health: 50 }, { classname: 'BurlapSack', health: 50 }];
   assert.deepEqual(planSiteSupply(roofBill, sacks, [], site, stand, 2.5), { needed: [], haul: null });
 });
 
