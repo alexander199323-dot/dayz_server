@@ -113,7 +113,8 @@ export function rememberWaypointFailure(records, origin, waypoint, detail, profi
   if (!kind) return records;
 
   const cautious = (profile?.traits.caution ?? 50) >= 70;
-  const retention = (7 - (profile?.riskTolerance ?? 3) + (cautious ? 2 : 0)) * 60000;
+  const personaRetention = (7 - (profile?.riskTolerance ?? 3) + (cautious ? 2 : 0)) * 60000;
+  const retention = kind === 'stalled' ? Math.max(5 * 60000, personaRetention) : personaRetention;
   const duplicates = point => point.kind === kind && distance(point, waypoint) <= 6
     && (kind === 'clearance' || (point.origin && distance(point.origin, origin) <= 35));
   return [...(records ?? []).filter(point => point.until > now && !duplicates(point)).slice(-31), {

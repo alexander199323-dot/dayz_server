@@ -137,6 +137,29 @@ test('short stalled construction approaches retain a waypoint outside the failur
   }
 });
 
+test('bold short-route avoidance lasts through the bounded detour sequence', () => {
+  const start = { x: 100, z: 200 };
+  const destination = { x: start.x + 15.8355, z: start.z };
+  const bold = { riskTolerance: 5, traits: { caution: 20 } };
+  const cautious = { riskTolerance: 1, traits: { caution: 95 } };
+  let avoidance = [];
+  const points = [];
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const now = 1000 + attempt * 45000;
+    const waypoint = constructionRouteWaypoint(start, destination, avoidance, now);
+    assert.ok(waypoint, `recovery waypoint ${attempt + 1} should remain available`);
+    points.push(waypoint);
+    avoidance = rememberWaypointFailure(avoidance, start, waypoint, '45s ohne Fortschritt, dist=18', bold, now);
+  }
+
+  assert.ok(Math.hypot(points[3].x - start.x, points[3].z - start.z) > 30);
+  const boldRetention = rememberWaypointFailure([], start, points[0], '45s ohne Fortschritt, dist=18', bold, 1000)[0].until;
+  const cautiousRetention = rememberWaypointFailure([], start, points[0], '45s ohne Fortschritt, dist=18', cautious, 1000)[0].until;
+  assert.equal(boldRetention, 1000 + 5 * 60000);
+  assert.ok(cautiousRetention > boldRetention);
+});
+
 test('recoverable movement failures do not consume the settlement goal budget', () => {
   assert.equal(shouldCountGoalPlanFailure('move_to', 'No dry, clear ground near the planned waypoint'), false);
   assert.equal(shouldCountGoalPlanFailure('move_to', '45s ohne Fortschritt, dist=750'), false);
