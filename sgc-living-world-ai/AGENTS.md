@@ -64,3 +64,8 @@ Build autonomous DayZ survivors that explore and loot, gather and craft, build a
 - The lightweight Chernarus control mission skips central economy initialization. It can verify material handoffs and recipes with supplied inputs while production runs. Keep that control independent of Deer Isle mission data and use the full mission for economy, map and survival tests.
 - When the diagnostic engine needs a smaller map, use Bohemia's Utes sample with its own local assets, ports and storage. Verify the exact staged package in the engine. Static validation missed a multiline condition that the Mission compiler rejected.
 - Test standing-tree depletion, inventory pickup and sawing as one chain. For BS builds, distinguish carried inventory from material delivered to the site's native pickup radius. Require exact native placement receipts and confirm real consumption before counting a shared build as complete.
+
+
+## December 3 Copilot handover
+
+GitHub Copilot is the exclusive development writer. Codex is read-only until the owner explicitly assigns a new writing turn. Respect current ownership and deployment gates. Start with LOCAL_AGENT_HANDOVER.md and LOCAL_AGENT_STATE.json.

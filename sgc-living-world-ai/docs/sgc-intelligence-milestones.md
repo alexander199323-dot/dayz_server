@@ -519,3 +519,8 @@ GitHub verified the snapshot startup guard at revision `f5080eb761cc96c49a805fe2
 - The independent fixture watcher started at 20:21. It waits for three consecutive idle checks with at least 5,200 MiB available, zero connected players and no competing game. It runs the combined timing stage and lifecycle fixture sequentially, with a 90-minute preflight deadline and a production process identity check. Both the collector and watcher were confirmed running while the competing game remained active.
 - The final delivery package's offline Enforce comparison reported zero errors and the same 46 existing warnings as the bridge baseline. The publication fixture contains the new delivery case alongside the existing published cases.
 - A second memory map at 88 minutes matched the baseline's process identity. Private memory increased by 536 MiB and working set by 542 MiB. Committed private regions of 1–16 MiB gained 530 MiB across 64 additional regions. Mapped and image commitment stayed flat. The eight preceding timing windows contained two gaps at least 100 ms, with a 115 ms maximum. This sample identifies the region size where memory grew. It leaves the allocating subsystem and the cause of the frame gaps open.
+
+
+## December 3 Copilot handover
+
+Copilot owns development. The native starter-box fixture verified physical construction and access through the completed roof. Keep autonomous procurement, cold recovery and matched native experiential learning open. Check the current roof action allowlist and construction goal classification before assigning learning credit.

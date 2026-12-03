@@ -207,3 +207,8 @@ Viktor collected the supplied TerritoryFlagKit and used the normal deploy action
 Hanna joined near Viktor with a cooperative scavenger personality and completed stock_viktors_camp after picking up real nails. After the restart her real nail pickup and native save succeeded, and all three Qwen watchers resumed. The menu status showed 3/3 survivors.
 
 English is set for the ISU menu and local model dialogue. The English voice pack is signed and has a greeting and two fence-kit clips. Players need the local @SgcEnglishVoice add-on plus ISU Voice & Menu. The live bridge acknowledged the English greeting sound set, with no player in range during the check. Actual client playback and free-form in-game speech are still unverified.
+
+
+## December 3 Copilot handover
+
+Next acceptance order: autonomous starter box through cold recovery, matched driving versus idle measurements, and sustained 30-slot operation with identity and inventory continuity. Keep protected interactions and multi-player or fast-vehicle LOD in acceptance. Continue the existing native behavior, survival, clan logistics, navigation, monitoring and startup milestones as dependencies allow.
