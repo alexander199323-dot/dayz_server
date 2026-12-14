@@ -1,13 +1,19 @@
 import { readFile, stat } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 
+function snapshotEpoch(written, uptime) {
+  if (!Number.isFinite(written) || !Number.isFinite(uptime) || uptime < 0) return null;
+  const epoch = written - uptime * 1000;
+  return Number.isFinite(epoch) && epoch >= 0 ? epoch : null;
+}
+
 export function rosterSnapshotState(entry, serverEpoch, now = Date.now()) {
   if (entry === null) return 'missing';
   if (!entry || !Number.isFinite(serverEpoch) || !Number.isFinite(now)
-    || !Number.isFinite(entry.written) || entry.written > now
-    || !Number.isFinite(entry.snapshot?.uptime) || entry.snapshot.uptime < 0) return 'hold';
+    || serverEpoch < 0 || entry.written > now) return 'hold';
 
-  const observedEpoch = entry.written - entry.snapshot.uptime * 1000;
+  const observedEpoch = snapshotEpoch(entry.written, entry.snapshot?.uptime);
+  if (observedEpoch === null) return 'hold';
   if (observedEpoch < serverEpoch - 30000) return 'previous';
   if (observedEpoch > serverEpoch + 30000 || now - entry.written >= 8000) return 'hold';
   return 'current';
@@ -78,7 +84,7 @@ export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
       const alive = snapshot?.npc?.alive;
       const spawned = snapshot?.npc?.spawned;
       if (![true, false, 0, 1].includes(alive) || ![true, false, 0, 1].includes(spawned)
-        || !Number.isFinite(snapshot.uptime) || snapshot.uptime < 0) {
+        || snapshotEpoch(file.mtimeMs, snapshot.uptime) === null) {
         throw new SyntaxError('Incomplete survivor snapshot');
       }
       return { snapshot, written: file.mtimeMs };

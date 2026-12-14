@@ -25,6 +25,11 @@ test('malformed clocks cannot authenticate a current snapshot', () => {
   assert.equal(rosterSnapshotState({ ...entry, snapshot: { uptime: -1 } }, 180000, 240000), 'hold');
   assert.equal(rosterSnapshotState({ ...entry, snapshot: {} }, 180000, 240000), 'hold');
   assert.equal(rosterSnapshotState(entry, 180000, NaN), 'hold');
+  for (const uptime of [240, Number.MAX_VALUE]) {
+    const state = rosterSnapshotState({ ...entry, snapshot: { uptime } }, 180000, 240000);
+    assert.equal(state, 'hold');
+    assert.equal(rosterStartAction(state, true, true), null);
+  }
 });
 
 test('a prior-session slot with a native save uses the production restore mailbox', () => {
@@ -86,8 +91,10 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
     await writeFile(path, JSON.stringify({ uptime: 11, npc }));
     assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   }
-  await writeFile(path, JSON.stringify({ uptime: -1, npc: { alive: 1, spawned: 1 } }));
-  assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
+  for (const uptime of [-1, 1e12, Number.MAX_VALUE]) {
+    await writeFile(path, JSON.stringify({ ...complete, uptime }));
+    assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
+  }
   await writeFile(path, '{}');
   assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   assert.equal(await readSurvivorSnapshot(path, () => unlink(path)), undefined);
