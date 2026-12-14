@@ -500,7 +500,11 @@ async function act(agent, activeMembers = []) {
     const readyRags = command?.action === 'sgc_cut_spare_rags' && agent.pending?.id === commandId
       && command.status === 'done'
       && dressingPickup(npc, inventory, nearby, nowAtSnapshot, agent.survivalRetries, agent.failedLoot)?.classname === 'Rag';
-    if (!readyRags) return;
+    const readyExteriorRetry = eligibleReceipt && agent.pending?.id === commandId && agent.pending.site?.exteriorWork
+      && command?.action === 'move_to' && command.status === 'failed'
+      && !shouldCountGoalPlanFailure(command.action, command.detail)
+      && nowAtSnapshot >= (agent.nextFloorSupplyAt ?? 0);
+    if (!readyRags && !readyExteriorRetry) return;
   }
   if (npc.fighting || npc.unconscious || npc.in_vehicle) {
     if (!npc.bleeding) await suspendActiveGoal(agent, npc, npc.fighting ? 'Combat interrupted the expedition.'

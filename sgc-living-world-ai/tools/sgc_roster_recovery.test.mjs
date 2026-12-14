@@ -432,7 +432,7 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
       command: { ...command, status: 'failed', detail: 'No dry, clear ground near the planned waypoint' },
     }));
     let retry;
-    const retryDeadline = Date.now() + 26000;
+    const retryDeadline = Date.now() + 15000;
     while (!retry && Date.now() < retryDeadline) {
       assert.equal(child.exitCode, null, log);
       const heartbeat = new Date();
