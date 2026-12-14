@@ -8,6 +8,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { discoverSkill, emptyExperientialMemory, recordExperience, skillForGoal }
   from './sgc_experiential_memory.mjs';
+import { starterBoxEnclosure } from './sgc_settlements.mjs';
 
 const tools = ['sgc_world_population', 'sgc_agent_profiles', 'sgc_agent_decisions', 'sgc_expeditions', 'sgc_experiential_memory',
   'sgc_goal_plan', 'sgc_reasoning', 'sgc_snapshots', 'sgc_resource_knowledge', 'sgc_settlements', 'sgc_trader_directory'];
@@ -245,7 +246,7 @@ test('the planner resumes a cold settlement project and keeps unverified constru
 });
 
 async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRouteReceipt = false, craftDressing = false,
-  learnedCompetingSkill = false, receiptMismatch = false, hunger = false) {
+  learnedCompetingSkill = false, receiptMismatch = false, hunger = false, exteriorRetry = false) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-wall-supply-'));
   const bridge = join(root, 'profiles', 'IsuSurvivor');
@@ -320,7 +321,7 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
     uptime: 180,
     npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: hunger ? 1000 : 5000, ...(bleeding && { bleeding: true }),
       name: 'Planner supply fixture', ...(learnedCompetingSkill && { classname: 'SurvivorF_Rebecca' }),
-      sgc_team: team, sgc_faction: 'raiders', pos_x: 147.8, pos_y: 1, pos_z: 150 },
+      sgc_team: team, sgc_faction: 'raiders', pos_x: exteriorRetry ? 150 : 147.8, pos_y: 1, pos_z: 150 },
     command: { id: priorAction.id, status: 'done', action: receiptMismatch ? 'pickup' : 'move_to', detail: 'Expedition approach — fixture' },
     inventory: [
       { classname: 'BSBB_Blueprint', health: 100, quantity: 1 },
@@ -334,11 +335,17 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
     world: { time: '12:00' },
   };
   const completed = [];
+  const nodes = [];
   for (let index = 0; index < 4; index += 1) {
-    const x = 150 + index * 4;
-    completed.push({ kind: 'frame', x, z: 150, id: 'frame-' + index, slot });
-    completed.push({ kind: 'floor', x, z: 150, id: 'floor-' + index, slot });
+    const x = 150 + (exteriorRetry ? index % 2 : index) * 4;
+    const z = 150 + (exteriorRetry ? Math.floor(index / 2) * 4 : 0);
+    const floor = { kind: 'floor', x, z, id: 'floor-' + index, slot };
+    if (exteriorRetry) floor.nativePose = { classname: 'BSBB_FOUND4_T1', x, y: 1, z };
+    completed.push({ kind: 'frame', x, z, id: 'frame-' + index, slot }, floor);
+    nodes.push({ id: 'tile-' + (index + 1), state: 'completed', floorReceipt: floor.id, site: { x, z } });
   }
+  const layout = { version: 1, template: 'bs-found4-2x2', nodes };
+  if (exteriorRetry) layout.enclosure = starterBoxEnclosure(layout);
   await writeFixture(root,
     ['profiles/IsuSurvivor/state_' + slot + '.json', snapshot],
     ['profiles/IsuSurvivor/state_viktor.json', { uptime: 180, sgc_native_anchor_restore: 1, npc: { alive: 1, spawned: 1 } }],
@@ -348,7 +355,7 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
       status: 'active', startedAt: now - 120000, failures: 0, missing: [],
       history: [{ status: 'active', reason: 'Fixture stage active.', at: now - 120000 }],
     }, recent: [], pendingAction: priorAction, expeditionRoutes: replayRoutes, experientialMemory }],
-    ['profiles/IsuSurvivor/sgc_construction_' + team + '.json', { version: 1, members: [slot], freeBuild: true, completed }],
+    ['profiles/IsuSurvivor/sgc_construction_' + team + '.json', { version: 1, members: [slot], freeBuild: true, completed, ...(exteriorRetry && { layout }) }],
     ['profiles/IsuSurvivor/sgc_reservations_' + team + '.json', { version: 1, reservations: [] }],
     [mission + '/storage_1/expansion/ai/SGC_birgit/group.bin', 'fixture archive']);
 
@@ -415,6 +422,35 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   }
 
   assert.ok(command, log || 'Planner did not issue a wall-supply action.');
+  if (exteriorRetry) {
+    assert.equal(command.action, 'move_to', log);
+    assert.equal(command.text, 'sgc_floor_supply_approach', log);
+    const statePath = join(bridge, 'state_' + slot + '.json');
+    const mailbox = join(bridge, 'commands_' + slot + '.json');
+    await unlink(mailbox);
+    await writeFile(statePath, JSON.stringify({ ...snapshot,
+      command: { ...command, status: 'failed', detail: 'No dry, clear ground near the planned waypoint' },
+    }));
+    let retry;
+    const retryDeadline = Date.now() + 26000;
+    while (!retry && Date.now() < retryDeadline) {
+      assert.equal(child.exitCode, null, log);
+      const heartbeat = new Date();
+      await utimes(statePath, heartbeat, heartbeat);
+      await utimes(join(bridge, 'state_viktor.json'), heartbeat, heartbeat);
+      retry = await readMailbox(mailbox);
+      if (!retry) await delay(80);
+    }
+    assert.ok(retry, log || 'Planner did not select a second landing.');
+    assert.equal(retry.action, 'move_to', log);
+    assert.equal(retry.text, 'sgc_floor_supply_approach', log);
+    assert.ok(Math.hypot(retry.x - command.x, retry.z - command.z) > 0.5, log);
+    const memory = await readJson(join(bridge, 'sgc_world_memory_' + slot + '.json'));
+    assert.equal(memory.goalPlan.stage, 'wallFrames');
+    assert.equal(memory.goalPlan.failures, 0);
+    return;
+  }
+
   if (receiptMismatch && (bleeding || hunger)) {
     assert.equal(command.action, bleeding ? 'pickup' : 'eat', log);
     if (bleeding) assert.equal(command.text, 'BandageDressing', log);
@@ -584,6 +620,8 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
 
 test('the planner stages wall-frame materials at an owned floor before native construction', { timeout: 25000 },
   t => runWallSupplyFixture(t, false));
+test('the planner preserves construction work after a refused exterior landing', { timeout: 48000 },
+  t => runWallSupplyFixture(t, false, false, false, false, false, false, false, true));
 test('the planner holds a mismatched receipt until the dispatched action is observed', { timeout: 35000 },
   t => runWallSupplyFixture(t, false, false, false, false, false, true));
 test('a mismatched receipt cannot prevent urgent bleeding treatment', { timeout: 55000 },
