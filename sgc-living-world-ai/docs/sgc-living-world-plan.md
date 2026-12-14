@@ -49,6 +49,8 @@ Use stable agent, site and job IDs, bounded command IDs with server epoch and ex
 
 When a pending action records its dispatched action name, the planner holds a same-ID receipt with a different or missing action rather than learning from it. Urgent bleeding and provisioning can still interrupt the hold. Older pending records without an action name retain their existing ID-based handling; this check does not establish server-process identity.
 
+Survivor snapshots require finite, non-negative uptime and explicit native boolean or numeric alive and spawned flags. A malformed snapshot is unreadable rather than evidence of an unused slot. Clock and lifecycle validation alone cannot identify closely spaced server restarts.
+
 Automatic survivor replacement uses a fresh, current-epoch engine death that remains confirmed for three minutes, then selects from the active mission's Expansion `SpawnSettings.json` locations and validates clear ground in the bridge. Native save directories, restore-attempt markers, existing persistent groups and conflicting bodies block a new spawn; prior-session deaths and missing or ambiguous archives remain held for reconciliation rather than being treated as proof that an identity can be recreated.
 
 ## First implementation after approval

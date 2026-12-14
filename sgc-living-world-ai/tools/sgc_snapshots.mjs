@@ -3,7 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 export function rosterSnapshotState(entry, serverEpoch, now = Date.now()) {
   if (entry === null) return 'missing';
-  if (!entry || !Number.isFinite(serverEpoch) || entry.written > now) return 'hold';
+  if (!entry || !Number.isFinite(serverEpoch) || !Number.isFinite(now)
+    || !Number.isFinite(entry.written) || entry.written > now
+    || !Number.isFinite(entry.snapshot?.uptime) || entry.snapshot.uptime < 0) return 'hold';
 
   const observedEpoch = entry.written - entry.snapshot.uptime * 1000;
   if (observedEpoch < serverEpoch - 30000) return 'previous';
@@ -22,6 +24,7 @@ export function rosterRecoveryHold(entry, slotState) {
   if (slotState === 'hold') return entry === undefined ? 'snapshot_unreadable' : 'snapshot_unconfirmed';
   if (slotState === 'missing') return null;
   const { npc, command } = entry.snapshot;
+  if (slotState === 'current' && ![true, false, 1, 0].includes(npc.spawned)) return 'snapshot_unconfirmed';
   if (npc.spawned && !npc.alive) {
     if (slotState !== 'current') return 'recorded_death_review';
     return npc.health === 0 ? 'recorded_death_review' : 'snapshot_unconfirmed';
@@ -73,7 +76,9 @@ export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
       const json = await readFile(path, 'utf8');
       const snapshot = JSON.parse(json.replace(/^\uFEFF/, ''));
       const alive = snapshot?.npc?.alive;
-      if ((typeof alive !== 'boolean' && alive !== 0 && alive !== 1) || !Number.isFinite(snapshot.uptime)) {
+      const spawned = snapshot?.npc?.spawned;
+      if (![true, false, 0, 1].includes(alive) || ![true, false, 0, 1].includes(spawned)
+        || !Number.isFinite(snapshot.uptime) || snapshot.uptime < 0) {
         throw new SyntaxError('Incomplete survivor snapshot');
       }
       return { snapshot, written: file.mtimeMs };

@@ -19,6 +19,14 @@ test('roster recovery distinguishes previous server snapshots from a stalled or 
   assert.equal(rosterSnapshotState(null, epoch, now), 'missing');
 });
 
+test('malformed clocks cannot authenticate a current snapshot', () => {
+  const entry = { written: 239000, snapshot: { uptime: 59 } };
+  assert.equal(rosterSnapshotState({ ...entry, written: NaN }, 180000, 240000), 'hold');
+  assert.equal(rosterSnapshotState({ ...entry, snapshot: { uptime: -1 } }, 180000, 240000), 'hold');
+  assert.equal(rosterSnapshotState({ ...entry, snapshot: {} }, 180000, 240000), 'hold');
+  assert.equal(rosterSnapshotState(entry, 180000, NaN), 'hold');
+});
+
 test('a prior-session slot with a native save uses the production restore mailbox', () => {
   assert.equal(rosterStartAction('previous', true, true), 'sgc_restore_survivor');
   assert.equal(rosterStartAction('previous', false, false), null);
@@ -44,6 +52,8 @@ test('preserves a recorded death and reconciles existing restore receipts', () =
   assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 0 }, 'failed'), 'previous'), null);
   assert.equal(rosterRecoveryHold(entry({ spawned: 1, alive: 1 }, 'failed'), 'current'), null);
   assert.equal(rosterRecoveryHold(entry({ spawned: 0, alive: 1 }, 'idle'), 'current'), 'snapshot_unconfirmed');
+  assert.equal(rosterRecoveryHold(entry({ spawned: '0', alive: 1 }, 'idle'), 'current'), 'snapshot_unconfirmed');
+  assert.equal(rosterRecoveryHold(entry({ alive: 1 }, 'idle'), 'current'), 'snapshot_unconfirmed');
   assert.equal(rosterRecoveryHold(undefined, 'hold'), 'snapshot_unreadable');
   assert.equal(rosterRecoveryHold(dead, 'hold'), 'snapshot_unconfirmed');
   assert.equal(rosterRecoveryHold(null, 'missing'), null);
@@ -56,7 +66,7 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
     await unlink(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
     await rmdir(dir);
   });
-  const complete = { uptime: 10, npc: { alive: 1 } };
+  const complete = { uptime: 10, npc: { alive: 1, spawned: 1 } };
   await writeFile(path, '{"npc":');
   const waits = [];
   let attempts = 0;
@@ -70,8 +80,14 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
   assert.deepEqual(waits, [40]);
   assert.equal(attempts, 2);
 
-  await writeFile(path, '\uFEFF' + JSON.stringify({ uptime: 11, npc: { alive: 0 } }));
+  await writeFile(path, '\uFEFF' + JSON.stringify({ uptime: 11, npc: { alive: 0, spawned: 0 } }));
   assert.equal((await readSurvivorSnapshot(path)).snapshot.npc.alive, 0);
+  for (const npc of [{ alive: 1, spawned: '0' }, { alive: 1 }, { alive: 1, spawned: null }]) {
+    await writeFile(path, JSON.stringify({ uptime: 11, npc }));
+    assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
+  }
+  await writeFile(path, JSON.stringify({ uptime: -1, npc: { alive: 1, spawned: 1 } }));
+  assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   await writeFile(path, '{}');
   assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   assert.equal(await readSurvivorSnapshot(path, () => unlink(path)), undefined);
