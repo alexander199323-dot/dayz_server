@@ -2,7 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { loadTraderDirectory, sellersFor } from './sgc_trader_directory.mjs';
 import { agentProfile } from './sgc_agent_profiles.mjs';
 import { canRetryWeaponReload, dressingPickup, findLooseMagazineForUnload, hasReloadableAmmunition, hasUsableDressing,
-  modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, shouldConsultModel,
+  modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, receiptActionMismatch, shouldConsultModel,
   summarizePlannerWindow, spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
 import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
@@ -514,6 +514,23 @@ async function act(agent, activeMembers = []) {
     || latest.snapshot.command.id !== commandId)) dropObservedReceipt(agent);
   if (!freshAlive(latest) || latest.snapshot.command.id !== command.id || latest.snapshot.npc.fighting) return;
 
+  const latestCommand = latest.snapshot.command;
+  if (receiptActionMismatch(agent.pending, command) || receiptActionMismatch(agent.pending, latestCommand)) {
+    const observed = receiptActionMismatch(agent.pending, latestCommand) ? latestCommand.action : command.action;
+    const mismatch = JSON.stringify([command.id, agent.pending.site.action, observed ?? null]);
+    if (agent.lastReceiptActionMismatch !== mismatch) {
+      console.error(JSON.stringify({ event: 'receipt_action_mismatch', slot: agent.slot, id: command.id,
+        expected: agent.pending.site.action, observed: observed ?? null }));
+      agent.lastReceiptActionMismatch = mismatch;
+    }
+    if (!npc.bleeding && !provisionNeed(npc)) {
+      agent.nextDecision = Date.now() + 1000;
+      return;
+    }
+  } else {
+    agent.lastReceiptActionMismatch = null;
+  }
+  if (latestCommand.action !== command.action || latestCommand.status !== command.status) return;
   const receipt = terminalReceipt(agent.pending, command);
   const awaitingHandoff = delivery?.id === receipt?.id && materialHandoffOpen(delivery, Date.now());
   if (receipt && !awaitingHandoff) {
@@ -1125,7 +1142,8 @@ async function act(agent, activeMembers = []) {
   if (agent.observedReceipt && (!decisionReceiptEligible(current)
     || current.snapshot.command.id !== commandId)) dropObservedReceipt(agent);
   if (!freshAlive(current) || current.snapshot.npc.fighting || current.snapshot.command.status === 'running'
-    || current.snapshot.command.id !== command.id) return;
+    || current.snapshot.command.id !== command.id || current.snapshot.command.action !== latestCommand.action
+    || current.snapshot.command.status !== latestCommand.status) return;
   const currentNpc = current.snapshot.npc;
   if (currentNpc.unconscious || currentNpc.in_vehicle || Boolean(currentNpc.bleeding) !== Boolean(npc.bleeding)) return;
   if (currentNpc.bleeding && goal !== 'leave_raid_site' && hasUsableDressing(current.snapshot.inventory)) return;

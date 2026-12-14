@@ -185,7 +185,7 @@ test('the planner resumes a cold settlement project and keeps unverified constru
 });
 
 async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRouteReceipt = false, craftDressing = false,
-  learnedCompetingSkill = false) {
+  learnedCompetingSkill = false, receiptMismatch = false, hunger = false) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-wall-supply-'));
   const bridge = join(root, 'profiles', 'IsuSurvivor');
@@ -258,16 +258,17 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   const knife = { classname: 'KitchenKnife', health: 100 };
   const snapshot = {
     uptime: 180,
-    npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: 5000, ...(bleeding && { bleeding: true }),
+    npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: hunger ? 1000 : 5000, ...(bleeding && { bleeding: true }),
       name: 'Planner supply fixture', ...(learnedCompetingSkill && { classname: 'SurvivorF_Rebecca' }),
       sgc_team: team, sgc_faction: 'raiders', pos_x: 147.8, pos_y: 1, pos_z: 150 },
-    command: { id: priorAction.id, status: 'done', action: 'move_to', detail: 'Expedition approach — fixture' },
+    command: { id: priorAction.id, status: 'done', action: receiptMismatch ? 'pickup' : 'move_to', detail: 'Expedition approach — fixture' },
     inventory: [
       { classname: 'BSBB_Blueprint', health: 100, quantity: 1 },
       { classname: 'Hammer', health: 100, quantity: 1 },
       { classname: 'WoodenPlank', health: 100, quantity: 1, in_hands: 1 },
       { classname: 'Nail', health: 100, quantity: 1 },
       ...(craftDressing ? [shirt, knife] : []),
+      ...(hunger ? [{ classname: 'Apple', health: 100, quantity: 1, food_safe: true }] : []),
     ],
     nearby: stockDressing && !craftDressing ? [{ kind: 'item', classname: 'BandageDressing', distance: 4, y: 1 }] : [],
     world: { time: '12:00' },
@@ -302,11 +303,42 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   let log = '';
   child.stdout.on('data', data => { log += data; });
   child.stderr.on('data', data => { log += data; });
+  let companionRestore;
+  if (receiptMismatch && !bleeding && !hunger) {
+    const mismatchDeadline = Date.now() + 12000;
+    while (!log.includes('"event":"receipt_action_mismatch"') && Date.now() < mismatchDeadline) {
+      assert.equal(child.exitCode, null, log);
+      const restore = await readMailbox(companionMailbox);
+      if (restore) {
+        assert.equal(companionRestore, undefined);
+        assert.equal(restore.action, 'sgc_restore_survivor');
+        companionRestore = restore.id;
+        await writeFile(companionState, JSON.stringify({ uptime: 180, npc: { alive: 1, spawned: 1 },
+          command: { ...restore, status: 'done' } }));
+        await unlink(companionMailbox);
+      }
+      const currentTime = new Date();
+      await utimes(join(bridge, 'state_' + slot + '.json'), currentTime, currentTime);
+      await delay(80);
+    }
+    assert.match(log, /"event":"receipt_action_mismatch"/);
+    assert.equal(await readMailbox(join(bridge, 'commands_' + slot + '.json')), null);
+    const memory = await readJson(join(bridge, 'sgc_world_memory_' + slot + '.json'));
+    assert.equal(memory.pendingAction.id, priorAction.id);
+    assert.deepEqual(memory.experientialMemory.episodes, []);
+    snapshot.command.action = 'move_to';
+    await writeFile(join(bridge, 'state_' + slot + '.json'), JSON.stringify(snapshot));
+  }
   const deadline = Date.now() + (bleeding ? 45000 : 18000);
   let command;
-  let companionRestore;
   while (!command && Date.now() < deadline) {
     assert.equal(child.exitCode, null, log);
+    if (receiptMismatch) {
+      const currentTime = new Date();
+      for (const liveSlot of [slot, 'viktor', 'birgit']) {
+        await utimes(join(bridge, 'state_' + liveSlot + '.json'), currentTime, currentTime);
+      }
+    }
     const restore = await readMailbox(companionMailbox);
     if (restore) {
       assert.equal(companionRestore, undefined);
@@ -323,10 +355,24 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
   }
 
   assert.ok(command, log || 'Planner did not issue a wall-supply action.');
+  if (receiptMismatch && (bleeding || hunger)) {
+    assert.equal(command.action, bleeding ? 'pickup' : 'eat', log);
+    if (bleeding) assert.equal(command.text, 'BandageDressing', log);
+    assert.match(log, /"event":"receipt_action_mismatch"/);
+    const memory = await readJson(join(bridge, 'sgc_world_memory_' + slot + '.json'));
+    assert.deepEqual(memory.experientialMemory.episodes, []);
+    return;
+  }
   if (!stockDressing) {
     const savedMemory = await readJson(join(bridge, 'sgc_world_memory_' + slot + '.json'));
     assert.equal(savedMemory.experientialMemory.episodes.length, 1);
     assert.deepEqual(savedMemory.experientialMemory.skills, []);
+    if (receiptMismatch) {
+      assert.equal(command.action, 'sgc_stage_bs_wall_supply', log);
+      assert.equal(savedMemory.recent.at(-1).id, priorAction.id);
+      assert.equal(savedMemory.pendingAction, null);
+      return;
+    }
   }
   if (stockDressing) {
     assert.equal(command.action, craftDressing ? 'sgc_cut_spare_rags' : 'pickup', log);
@@ -478,6 +524,12 @@ async function runWallSupplyFixture(t, stockDressing, bleeding = false, replayRo
 
 test('the planner stages wall-frame materials at an owned floor before native construction', { timeout: 25000 },
   t => runWallSupplyFixture(t, false));
+test('the planner holds a mismatched receipt until the dispatched action is observed', { timeout: 35000 },
+  t => runWallSupplyFixture(t, false, false, false, false, false, true));
+test('a mismatched receipt cannot prevent urgent bleeding treatment', { timeout: 55000 },
+  t => runWallSupplyFixture(t, true, true, false, false, false, true));
+test('a mismatched receipt cannot prevent urgent hunger treatment', { timeout: 35000 },
+  t => runWallSupplyFixture(t, false, false, false, false, false, true, true));
 test('the planner stocks a dressing before building and retains the construction goal', { timeout: 25000 },
   t => runWallSupplyFixture(t, true));
 test('a planner restart does not relearn a replayed non-latest route receipt', { timeout: 25000 },

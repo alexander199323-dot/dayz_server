@@ -1,7 +1,13 @@
 import { corroboratedGoalUtility, developedProfile, learnedGoalUtility } from './sgc_experiential_memory.mjs';
 
+export function receiptActionMismatch(pending, command) {
+  return Boolean(pending?.id && pending.id === command?.id && pending.site?.action
+    && pending.site.action !== command.action);
+}
+
 export function terminalReceipt(pending, command) {
   if (!pending?.id || pending.id !== command?.id || !['done', 'failed'].includes(command.status)) return null;
+  if (receiptActionMismatch(pending, command)) return null;
   return { id: pending.id, goal: pending.goal, status: command.status, detail: command.detail ?? '' };
 }
 

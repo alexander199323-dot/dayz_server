@@ -368,6 +368,13 @@ test('only a matching terminal server receipt can become a recorded outcome', ()
   assert.equal(terminalReceipt(pending, { id: 'test', status: 'done' }).status, 'done');
 });
 
+test('a terminal receipt must match the dispatched action when it is known', () => {
+  const pending = { id: 'test', goal: 'seek_base_material', site: { action: 'move_to' } };
+  assert.equal(terminalReceipt(pending, { id: 'test', action: 'pickup', status: 'done' }), null);
+  assert.equal(terminalReceipt(pending, { id: 'test', status: 'done' }), null);
+  assert.equal(terminalReceipt(pending, { id: 'test', action: 'move_to', status: 'done' }).status, 'done');
+});
+
 test('an expedition survives an unrelated interruption and skips an unreachable destination after reload', () => {
   const origin = { x: 0, z: 0 };
   const first = { x: 200, z: 0, kind: 'InfectedIndustrial' };

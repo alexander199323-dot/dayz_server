@@ -47,6 +47,8 @@ Use a versioned configuration split between world rules and map sites, planner/p
 
 Use stable agent, site and job IDs, bounded command IDs with server epoch and expiry, and one active mutating command per survivor. A world-side receipt records accepted, running, committed, failed or uncertain. Sidecar storage records plans and observed receipts. A durable process store such as SQLite is a candidate for job state and uniqueness constraints. Engine state remains authoritative. If failure spans the engine and the database, reconcile live inventory, construction state and ownership. Mark ambiguous actions for review instead of blindly retrying or spawning compensation. Serialize conflict checks and reserve shared items and site slots with expiry. Provider output cannot select arbitrary class names, coordinates or tool calls.
 
+When a pending action records its dispatched action name, the planner holds a same-ID receipt with a different or missing action rather than learning from it. Urgent bleeding and provisioning can still interrupt the hold. Older pending records without an action name retain their existing ID-based handling; this check does not establish server-process identity.
+
 Automatic survivor replacement uses a fresh, current-epoch engine death that remains confirmed for three minutes, then selects from the active mission's Expansion `SpawnSettings.json` locations and validates clear ground in the bridge. Native save directories, restore-attempt markers, existing persistent groups and conflicting bodies block a new spawn; prior-session deaths and missing or ambiguous archives remain held for reconciliation rather than being treated as proof that an identity can be recreated.
 
 ## First implementation after approval
