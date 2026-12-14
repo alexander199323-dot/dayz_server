@@ -174,6 +174,23 @@ test('keeps startup process telemetry separate from bridge heartbeat timing', as
   assert.equal(recovered.bridgeHeartbeatSamples, 2);
   assert.equal(recovered.memory.privateMiB.change, 200);
   assert.equal(recovered.memory.privateMiBPerHour, 24000);
+
+  await writeCapture([sample(0, 0, null), sample(10, 10, 1000), sample(20, 20, 1100), sample(30, 30, null)]);
+  const missingEndpoints = await reportSoak(capture, dir);
+  assert.equal(missingEndpoints.memory.privateMiB.change, 100);
+  assert.equal(missingEndpoints.memory.privateMiBPerHour, 36000);
+
+  await writeCapture([sample(null, 0, null), sample(null, 10, 1000), sample(null, 20, 1100), sample(null, 30, null)]);
+  assert.equal((await reportSoak(capture, dir)).memory.privateMiBPerHour, 36000);
+
+  await writeCapture([sample(10, null, 1000), sample(10, null, 1100)]);
+  assert.equal((await reportSoak(capture, dir)).memory.privateMiBPerHour, null);
+
+  await writeCapture([sample(null, null, 1000), sample(10, null, 1050), sample(20, null, 1100)]);
+  assert.equal((await reportSoak(capture, dir)).memory.privateMiBPerHour, null);
+
+  await writeCapture([sample(null, 0, 1000), sample(10, 10, 1050), sample(20, 20, 1100)]);
+  assert.equal((await reportSoak(capture, dir)).memory.privateMiBPerHour, 18000);
 });
 
 test('partitions complete frame windows only when their workload observations agree', async t => {

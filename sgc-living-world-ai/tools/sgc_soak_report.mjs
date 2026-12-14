@@ -73,6 +73,18 @@ function memoryChange(samples, key) {
   return { first, last, change: last - first, min: Math.min(...data.map(row => row[key])), max: Math.max(...data.map(row => row[key])) };
 }
 
+function memoryRatePerHour(samples, key) {
+  const data = samples.filter(row => Number.isFinite(row[key]));
+  if (data.length < 2) return null;
+  for (const clock of ['elapsed', 'uptime']) {
+    if (!Number.isFinite(data[0][clock]) || !Number.isFinite(data.at(-1)[clock])) continue;
+    const timed = data.filter(row => Number.isFinite(row[clock]));
+    if (timed.some((row, index) => index > 0 && row[clock] <= timed[index - 1][clock])) return null;
+    return round((data.at(-1)[key] - data[0][key]) * 3600 / (data.at(-1)[clock] - data[0][clock]));
+  }
+  return null;
+}
+
 function reportProcessIo(samples) {
   const fields = ['readMiBPerSecond', 'writeMiBPerSecond', 'pageFaultsPerSecond'];
   const summary = Object.fromEntries(fields.map(field => [field, distribution(samples.map(row => row.serverProcess?.[field]))]));
@@ -340,8 +352,6 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
   const processSamples = samples.filter(row => Number.isFinite(row.processAgeSeconds));
   const firstProcessAgeSeconds = processSamples[0]?.processAgeSeconds ?? null;
   const lastProcessAgeSeconds = processSamples.at(-1)?.processAgeSeconds ?? null;
-  const sampledDuration = samples.at(-1).elapsed - samples[0].elapsed;
-  const uptimeHours = (sampledDuration > 0 ? sampledDuration : last - first) / 3600;
   const privateMiB = memoryChange(samples, 'privateMiB');
   const sampledPlayers = samples.filter(row => Number.isInteger(row.players));
   const hostCounters = reportHostCounters(samples);
@@ -363,7 +373,7 @@ export async function reportSoak(path, profilePath, { clientCsv, clientPid, clie
       statusSamples: rustReadings.length, privateMiB: distribution(rustReadings.map(row => row.rustPrivateMiB)),
       workingMiB: distribution(rustReadings.map(row => row.rustWorkingMiB)) } }),
     reuseMs: [...new Set(windows.map(row => row.nearbyReuseMs))],
-    memory: { privateMiB, workingMiB: memoryChange(samples, 'workingMiB'), privateMiBPerHour: privateMiB && uptimeHours > 0 ? round(privateMiB.change / uptimeHours) : null,
+    memory: { privateMiB, workingMiB: memoryChange(samples, 'workingMiB'), privateMiBPerHour: memoryRatePerHour(samples, 'privateMiB'),
       committedMiB: memoryChange(samples, 'committedMiB'), availableMiB: distribution(samples.map(row => row.availableMiB)) },
     io: { hardFaultReadOperationsPerSecond: distribution(samples.map(row => row.pageReadsPerSecond)),
       readsPerSecond: distribution(samples.map(row => row.diskReadsPerSecond)), writesPerSecond: distribution(samples.map(row => row.diskWritesPerSecond)),
