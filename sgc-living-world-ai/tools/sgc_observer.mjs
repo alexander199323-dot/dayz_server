@@ -17,7 +17,10 @@ let agents = [];
 let projects = [];
 let sampledAt = 0;
 let metrics = null;
-const rosterSize = Number(process.env.SGC_OBSERVER_TARGET ?? 30);
+const configuredSize = Number(process.env.SGC_OBSERVER_TARGET ?? 30);
+const rosterSize = Number.isInteger(configuredSize) && configuredSize >= 3 && configuredSize <= 102
+  ? configuredSize : 30;
+let snapshotFiles = 0;
 const costFile = await readFile(new URL('../../profiles/BS_BaseBuilding/bs_config.json', import.meta.url), 'utf8')
   .then(raw => JSON.parse(raw.replace(/^\uFEFF/, ''))).catch(() => null);
 const costs = { blueprint: [{ ClassName: 'Paper', Amount: 1 }] };
@@ -93,6 +96,7 @@ async function sample() {
       return null;
     }
   }));
+  snapshotFiles = names.length;
   agents = snapshots.filter(Boolean).sort((a, b) => Number(b.live) - Number(a.live) || a.name.localeCompare(b.name));
   projects = await Promise.all(settlementOverview(agents, costs).map(async project => {
     const readLedger = prefix => readAuxiliary(prefix + project.team + '.json');
@@ -147,6 +151,12 @@ const server = createServer((request, response) => {
       Object.entries(Object.groupBy(agents, agent => agent.lifecycle)).map(([state, members]) => [state, members.length]));
     const population = {
       active: live.length,
+      rosterCoverage: sampledAt ? {
+        expected: rosterSize,
+        observed: agents.length,
+        missingSnapshot: rosterSize - snapshotFiles,
+        unclassifiedSnapshot: snapshotFiles - agents.length,
+      } : null,
       simulation: {
         physical: live.length, full: live.length - reduced, reduced, virtual: 0,
         virtualCandidates: live.filter(agent => agent.simulation?.virtualCandidate).length,

@@ -272,7 +272,12 @@
       agents = data.agents;
       projects = data.projects;
       const simulation = data.population.simulation;
-      elements['world-summary'].textContent = [data.population.clans + ' aktiva klaner',
+      const coverage = data.population.rosterCoverage;
+      const unknown = coverage ? coverage.missingSnapshot + coverage.unclassifiedSnapshot : 0;
+      elements['world-summary'].textContent = [
+        coverage ? data.population.active + '/' + coverage.expected + ' aktiva ?verlevare' : null,
+        unknown ? unknown + ' platser utan klassificerad status' : null,
+        data.population.clans + ' aktiva klaner',
         data.population.settlements + ' bekräftade högkvarter', data.population.expeditions + ' aktiva byggplaner',
         simulation?.reduced > 0 ? simulation.reduced + ' med reducerad observation' : null].filter(Boolean).join(' · ');
       const metrics = data.metrics;
