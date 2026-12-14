@@ -3,7 +3,7 @@ import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { currentSurvivorDeath, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { currentSurvivorDeath, deathReplacementDue, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 
 test('roster recovery distinguishes previous server snapshots from a stalled or unreadable current slot', () => {
   const epoch = 180000;
@@ -101,4 +101,16 @@ test('replacement death evidence must be fresh, from this boot, and contain a ze
   assert.equal(currentSurvivorDeath(dead(239000, 59, { spawned: 0, alive: 0, health: 0 }), epoch, now), false);
   assert.equal(currentSurvivorDeath(dead(239000, 59, { spawned: 1, alive: 0, health: 20 }), epoch, now), false);
   assert.equal(currentSurvivorDeath(null, epoch, now), false);
+});
+
+test('death replacement retains its three-minute delay and resets when evidence disappears', () => {
+  const epoch = 180000;
+  const deaths = new Map();
+  const dead = now => ({ written: now, snapshot: { uptime: (now - epoch) / 1000, npc: { spawned: 1, alive: 0, health: 0 } } });
+  assert.equal(deathReplacementDue('slot', dead(240000), epoch, deaths, 240000), false);
+  assert.equal(deathReplacementDue('slot', dead(419999), epoch, deaths, 419999), false);
+  assert.equal(deathReplacementDue('slot', dead(420000), epoch, deaths, 420000), true);
+  assert.equal(deathReplacementDue('slot', dead(420001), epoch, deaths, 420001), false);
+  assert.equal(deathReplacementDue('slot', null, epoch, deaths, 420002), false);
+  assert.equal(deathReplacementDue('slot', dead(420003), epoch, deaths, 420003), false);
 });

@@ -1080,11 +1080,46 @@ class IsuBridge
 			return;
 		}
 
-		if (SgcWorldSlot() && FileExist(eAIGroup.GetStorageDirectory(SgcPersistenceName()) + eAIGroup.BASENAME))
+		if ((SgcWorldSlot() || SgcAnchorSlot()) && FileExist(eAIGroup.GetStorageDirectory(SgcPersistenceName()) + eAIGroup.BASENAME))
 		{
 			m_CmdStatus = "failed";
 			m_CmdDetail = "A native survivor save already exists; restore or reconcile it before a new spawn";
 			return;
+		}
+
+		eAIGroup retiredGroup;
+		if (SgcWorldSlot() || SgcAnchorSlot())
+		{
+			if (FileExist(eAIGroup.GetStorageDirectory(SgcPersistenceName())) || FileExist(SgcRestoreAttemptFile()))
+			{
+				m_CmdStatus = "failed";
+				m_CmdDetail = "A native survivor archive or restore marker requires reconciliation before a new spawn";
+				return;
+			}
+			foreach (eAIGroup existingGroup : eAIGroup.s_PersistentGroups)
+			{
+				if (!existingGroup || existingGroup.m_BaseName != SgcPersistenceName())
+					continue;
+				if (retiredGroup || !m_Npc || m_Npc.IsAlive() || m_Npc.GetGroup() != existingGroup || existingGroup.Count() != 0)
+				{
+					m_CmdStatus = "failed";
+					m_CmdDetail = "An existing persistent survivor group requires reconciliation before a new spawn";
+					return;
+				}
+				retiredGroup = existingGroup;
+			}
+			foreach (eAIBase existingBody : eAIBase.eAI_GetAll())
+			{
+				if (!existingBody)
+					continue;
+				eAIGroup existingBodyGroup = existingBody.GetGroup();
+				if (existingBodyGroup && existingBodyGroup.m_BaseName == SgcPersistenceName() && (existingBody != m_Npc || existingBody.IsAlive() || existingBodyGroup != retiredGroup))
+				{
+					m_CmdStatus = "failed";
+					m_CmdDetail = "An existing survivor body requires reconciliation before a new spawn";
+					return;
+				}
+			}
 		}
 
 		vector pos = ResolvePos(cmd);
@@ -1099,6 +1134,12 @@ class IsuBridge
 			}
 			pos = clearPosition;
 			Print("[IsuSurvivor] Checked spawn " + m_Id + " at " + pos);
+		}
+
+		if (retiredGroup)
+		{
+			eAIGroup.s_PersistentGroups.RemoveItem(retiredGroup);
+			retiredGroup.m_Persist = false;
 		}
 
 		if (cmd.text != "")
@@ -8435,9 +8476,14 @@ class IsuBridge
 		SgcPerformance.EndPhase(SgcPerformance.CHECKPOINT, started);
 	}
 
+	private bool SgcAnchorSlot()
+	{
+		return m_Id == "viktor" || m_Id == "birgit" || m_Id == "hanna";
+	}
+
 	private string SgcPersistenceName()
 	{
-		if (SgcWorldSlot() || m_Id == "viktor" || m_Id == "birgit" || m_Id == "hanna" || m_Id == "sgcfence")
+		if (SgcWorldSlot() || SgcAnchorSlot() || m_Id == "sgcfence")
 			return "SGC_" + m_Id;
 		return "";
 	}
@@ -8500,7 +8546,7 @@ class IsuBridge
 	{
 		m_CmdStatus = "failed";
 		string baseName = SgcPersistenceName();
-		if (!SgcWorldSlot() || baseName == "" || m_Npc || m_SgcRestoreAttempted)
+		if ((!SgcWorldSlot() && !SgcAnchorSlot()) || baseName == "" || m_Npc || m_SgcRestoreAttempted)
 		{
 			m_CmdDetail = "Production restore requires an empty persistent world slot and a single attempt";
 			return;

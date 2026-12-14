@@ -219,6 +219,19 @@ modded class eAIState_Dormant
 // Hostilitaets-Agenten (Fraktion != civilian) bleiben unberuehrt.
 modded class eAIBase
 {
+	override void EEKilled(Object killer)
+	{
+		string slot;
+		if (GetGame() && GetGame().IsServer() && SgcSurvivorSocial.Slots.Find(this, slot))
+		{
+			string sourceClass = "none";
+			if (killer)
+				sourceClass = killer.GetType();
+			Print("[SgcLifecycle] event=native_death slot=" + slot + " source_class=" + sourceClass);
+		}
+		super.EEKilled(killer);
+	}
+
 #ifndef DAYZ_1_29
 	override void OnCEIterate(float currentTime, float elapsedTime)
 	{

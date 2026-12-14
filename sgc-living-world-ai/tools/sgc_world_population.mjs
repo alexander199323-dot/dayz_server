@@ -10,7 +10,7 @@ import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, reco
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
-import { currentSurvivorDeath, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { deathReplacementDue, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
 import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits,
@@ -1362,8 +1362,7 @@ async function spawnFromExpansion(agent, serverEpoch, replacing = false) {
     const eligible = replacing ? lifecycle === 'engine_reported_dead' : state === 'missing'
       || (lifecycle === 'unspawned' && !rosterRecoveryHold(entry, state));
     if (!eligible) return false;
-    if (!replacing && (await persistentPathExists(dirname(savePath(agent.slot)))
-      || await restoreAttemptMarked(agent.slot))) return false;
+    if (await persistentPathExists(dirname(savePath(agent.slot))) || await restoreAttemptMarked(agent.slot)) return false;
     const point = nextSpawnPoint();
     const id = await issue(agent.slot, rosterCommand(agent, 'spawn', point));
     try {
@@ -1379,23 +1378,16 @@ async function spawnFromExpansion(agent, serverEpoch, replacing = false) {
 
 async function respawnIfDead(agent, serverEpoch) {
   const entry = await readSlot(agent.slot);
-  const now = Date.now();
-  if (!currentSurvivorDeath(entry, serverEpoch, now)) {
-    deaths.delete(agent.slot);
-    return;
-  }
-  deaths.set(agent.slot, now);
+  if (!deathReplacementDue(agent.slot, entry, serverEpoch, deaths)) return;
   if (await spawnFromExpansion(agent, serverEpoch, true)) console.log(JSON.stringify({ event: 'respawn', slot: agent.slot }));
 }
 
 async function replaceRecordedDeath(agent, entry, serverEpoch) {
-  if (!currentSurvivorDeath(entry, serverEpoch)) return false;
+  if (!deathReplacementDue(agent.slot, entry, serverEpoch, deaths)) return false;
   const npc = entry?.snapshot?.npc;
   if (!npc || !npc.spawned || (npc.alive !== false && npc.alive !== 0) || npc.health !== 0) return false;
-  const point = nextSpawnPoint();
-  const id = await issue(agent.slot, rosterCommand(agent, 'spawn', point));
-  await waitForSpawn(agent, id, serverEpoch);
-  console.log(JSON.stringify({ event: 'replacement_respawn', slot: agent.slot, location: point.location, x: point.x, z: point.z }));
+  if (!await spawnFromExpansion(agent, serverEpoch, true)) return false;
+  console.log(JSON.stringify({ event: 'replacement_respawn', slot: agent.slot }));
   return true;
 }
 

@@ -49,6 +49,20 @@ export function currentSurvivorDeath(entry, serverEpoch, now = Date.now()) {
     && observedSurvivorLifecycle(entry.snapshot.npc, true) === 'engine_reported_dead';
 }
 
+export function deathReplacementDue(slot, entry, serverEpoch, deaths, now = Date.now()) {
+  if (!currentSurvivorDeath(entry, serverEpoch, now)) {
+    deaths.delete(slot);
+    return false;
+  }
+  if (!deaths.has(slot)) {
+    deaths.set(slot, now);
+    return false;
+  }
+  if (now - deaths.get(slot) < 180000) return false;
+  deaths.set(slot, now);
+  return true;
+}
+
 export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
   let sawUnreadable = false;
   for (let attempt = 0; attempt < 2; attempt++) {
