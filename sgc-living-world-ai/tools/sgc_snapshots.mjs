@@ -76,10 +76,15 @@ export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
   let sawUnreadable = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      // Read the timestamp first so a rewrite cannot make older content look newer.
+      // A file that disappears during a read is not evidence that the slot is unused.
       const file = await stat(path);
+      sawUnreadable = true;
       onReadAttempt?.();
       const json = await readFile(path, 'utf8');
+      const after = await stat(path);
+      if (['mtimeMs', 'ctimeMs', 'size', 'ino', 'dev'].some(key => file[key] !== after[key])) {
+        throw new SyntaxError('Survivor snapshot changed during read');
+      }
       const snapshot = JSON.parse(json.replace(/^\uFEFF/, ''));
       const alive = snapshot?.npc?.alive;
       const spawned = snapshot?.npc?.spawned;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { unlinkSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -95,6 +96,20 @@ test('an interrupted snapshot is retried without mistaking it for an unused slot
     await writeFile(path, JSON.stringify({ ...complete, uptime }));
     assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   }
+  await writeFile(path, JSON.stringify(complete));
+  let rewritten = false;
+  let retried = 0;
+  const replacement = { ...complete, uptime: 1000 };
+  const replaced = await readSurvivorSnapshot(path, async () => { retried += 1; }, () => {
+    if (!rewritten) writeFileSync(path, JSON.stringify(replacement));
+    rewritten = true;
+  });
+  assert.equal(retried, 1);
+  assert.deepEqual(replaced.snapshot, replacement);
+
+  await writeFile(path, JSON.stringify(complete));
+  assert.equal(await readSurvivorSnapshot(path, async () => {}, () => unlinkSync(path)), undefined);
+
   await writeFile(path, '{}');
   assert.equal(await readSurvivorSnapshot(path, async () => {}), undefined);
   assert.equal(await readSurvivorSnapshot(path, () => unlink(path)), undefined);
