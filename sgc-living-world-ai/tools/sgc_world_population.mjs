@@ -5,7 +5,7 @@ import { canRetryWeaponReload, dressingPickup, findLooseMagazineForUnload, hasRe
   modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, receiptActionMismatch, shouldConsultModel,
   summarizePlannerWindow, spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
-import { constructionRouteWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
+import { constructionRouteWaypoint, exteriorWorkWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   shouldCountGoalPlanFailure, sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
@@ -608,7 +608,7 @@ async function act(agent, activeMembers = []) {
         agent.survivalRetries.set(agent.pending.survivalKey, Date.now() + 45000);
         if (agent.survivalRetries.size > 24) agent.survivalRetries.delete(agent.survivalRetries.keys().next().value);
       }
-      if ((['patrol', 'search_building', 'approach_clan_handoff', 'approach_clan_site'].includes(receipt.goal) || expeditionOutcome)
+      if ((['patrol', 'search_building', 'approach_clan_handoff', 'approach_clan_site'].includes(receipt.goal) || expeditionOutcome || agent.pending.site?.exteriorWork)
         && command.action === 'move_to') {
         agent.waypointAvoidance = rememberWaypointFailure(agent.waypointAvoidance,
           agent.pending.routeOrigin ?? { x: receiptNpc.pos_x, z: receiptNpc.pos_z },
@@ -870,10 +870,10 @@ async function act(agent, activeMembers = []) {
         const site = { x: host.x, y: host.nativePose?.y ?? 0, z: host.z };
         const position = { x: npc.pos_x, y: npc.pos_y, z: npc.pos_z };
         const edge = target.approachEdge ?? target.edge;
-        const approach = edge ? { x: edge.x + edge.outward.x * 0.8, y: 0, z: edge.z + edge.outward.z * 0.8 } : site;
+        const approach = edge ? exteriorWorkWaypoint(edge, site, agent.waypointAvoidance, Date.now()) : site;
         const outside = !edge || (position.x - edge.x) * edge.outward.x + (position.z - edge.z) * edge.outward.z > 0.2;
-        const approachAction = { action: 'move_to', ...approach,
-          ...(target.edge && distance(position, approach) <= 20 && { text: 'sgc_floor_supply_approach' }) };
+        const approachAction = approach && { action: 'move_to', ...approach,
+          ...(edge && distance(position, approach) <= 20 && { text: 'sgc_floor_supply_approach' }) };
         const supplyRadius = ledger?.freeBuild ? floorSupplyRadius : 0;
         const work = planSiteSupply(cost, inventory, nearby, site, position, supplyRadius);
         const missing = work.needed.map(material => material.ClassName);
@@ -886,7 +886,7 @@ async function act(agent, activeMembers = []) {
           if (outside && distance(position, site) <= 3) {
             actions.set('stage_wall_supply', { action: 'sgc_stage_bs_wall_supply', ...site,
               text: work.haul.classname, target: pieceType });
-          } else {
+          } else if (approachAction) {
             actions.set('approach_wall_supply', approachAction);
           }
         }
@@ -902,7 +902,7 @@ async function act(agent, activeMembers = []) {
               receiver: target.receiver, male: target.male,
               ...(target.edge && settlementAttachmentFields(target)),
               ...(ledger?.freeBuild && floorSupplyRadius > 0 && { target: 'clan_supply' }) });
-          } else {
+          } else if (approachAction) {
             actions.set(approachGoal, approachAction);
           }
         }

@@ -107,6 +107,22 @@ export function constructionRouteWaypoint(origin, destination, avoidance, now, r
   return null;
 }
 
+export function exteriorWorkWaypoint(edge, host, avoidance, now) {
+  const { x, z, outward } = edge ?? {};
+  if (![x, z, outward?.x, outward?.z, host?.x, host?.z].every(Number.isFinite)) return null;
+  for (const [out, side] of [[0.8, 0], [0.65, 0.6], [0.65, -0.6], [0.5, 0]]) {
+    const waypoint = {
+      x: x + out * outward.x + side * outward.z,
+      y: 0,
+      z: z + out * outward.z - side * outward.x,
+      exteriorWork: true,
+    };
+    if (distance(host, waypoint) <= 2.98 && !(avoidance ?? []).some(point =>
+      point.exteriorWork && point.until > now && distance(point, waypoint) <= 0.15)) return waypoint;
+  }
+  return null;
+}
+
 export function rememberWaypointFailure(records, origin, waypoint, detail, profile, now) {
   if (typeof detail !== 'string' || ![origin?.x, origin?.z, waypoint?.x, waypoint?.z].every(Number.isFinite)) return records;
   const kind = navigationFailureKind(detail);
@@ -115,17 +131,19 @@ export function rememberWaypointFailure(records, origin, waypoint, detail, profi
   const cautious = (profile?.traits.caution ?? 50) >= 70;
   const personaRetention = (7 - (profile?.riskTolerance ?? 3) + (cautious ? 2 : 0)) * 60000;
   const retention = kind === 'stalled' ? Math.max(5 * 60000, personaRetention) : personaRetention;
-  const duplicates = point => point.kind === kind && distance(point, waypoint) <= 6
+  const exteriorWork = waypoint.exteriorWork === true;
+  const duplicates = point => point.kind === kind && Boolean(point.exteriorWork) === exteriorWork
+    && distance(point, waypoint) <= (exteriorWork ? 0.15 : 6)
     && (kind === 'clearance' || (point.origin && distance(point.origin, origin) <= 35));
   return [...(records ?? []).filter(point => point.until > now && !duplicates(point)).slice(-31), {
     kind, x: waypoint.x, z: waypoint.z, origin: { x: origin.x, z: origin.z },
-    until: now + retention, detail,
+    until: now + retention, detail, ...(exteriorWork && { exteriorWork }),
   }];
 }
 
 export function waypointAvailable(records, origin, waypoint, now) {
   return !(records ?? []).some(point => {
-    if (!(point.until > now)) return false;
+    if (point.exteriorWork || !(point.until > now)) return false;
     if (point.kind === 'clearance') return distance(point, waypoint) <= 18;
     return point.kind === 'stalled' && point.origin && distance(point.origin, origin) <= 35
       && distance(point, waypoint) <= 9;

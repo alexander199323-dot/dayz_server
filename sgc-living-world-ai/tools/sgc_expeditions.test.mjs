@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { constructionRouteWaypoint, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg,
-  shouldCountGoalPlanFailure } from './sgc_expeditions.mjs';
+import { constructionRouteWaypoint, exteriorWorkWaypoint, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg,
+  shouldCountGoalPlanFailure, waypointAvailable } from './sgc_expeditions.mjs';
 
 const origin = { x: 0, z: 0 };
 
@@ -13,6 +13,25 @@ function recordArrival(records, id, waypoint, now) {
     bleeding: false, pos_x: waypoint.x, pos_z: waypoint.z, sgc_team: 'sgc-squad-1' };
   return recordExpeditionRoute(records, pending, receipt, npc, now);
 }
+
+test('construction retries distinct exterior landings within native staging range', () => {
+  const edge = { x: 10, z: 12, outward: { x: 0, z: 1 } };
+  const host = { x: 10, z: 10 };
+  const now = 1000;
+  let avoidance = [];
+  for (const [x, z] of [[10, 12.8], [10.6, 12.65], [9.4, 12.65], [10, 12.5]]) {
+    const waypoint = exteriorWorkWaypoint(edge, host, avoidance, now);
+    assert.deepEqual(waypoint, { x, y: 0, z, exteriorWork: true });
+    assert.ok(Math.hypot(x - host.x, z - host.z) <= 2.98);
+    avoidance = rememberWaypointFailure(avoidance, host, waypoint,
+      'No dry, clear ground near the planned waypoint', null, now);
+    assert.ok(waypointAvailable(avoidance, host, waypoint, now));
+  }
+  assert.equal(exteriorWorkWaypoint(edge, host, avoidance, now), null);
+  assert.equal(exteriorWorkWaypoint(edge, { x: 0, z: 0 }, [], now), null);
+  assert.deepEqual(exteriorWorkWaypoint(edge, host, avoidance, now + 600000),
+    { x: 10, y: 0, z: 12.8, exteriorWork: true });
+});
 
 test('a replayed route receipt cannot reinforce learning after a newer outcome', () => {
   const waypoint = { x: 0, z: 80 };
