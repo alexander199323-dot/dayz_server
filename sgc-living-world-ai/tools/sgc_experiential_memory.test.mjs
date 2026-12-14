@@ -62,6 +62,31 @@ test('planner goals retain survival, construction, cooperation, social and resou
   assert.equal(memory.skills[0].successes, 2);
 });
 
+test('roof skills require successful receipt pairs from the same construction stage', () => {
+  for (const [approach, goal, action] of [
+    ['approach_roof', 'place_clan_roof', 'sgc_place_bs_planned_roof'],
+    ['approach_roof_finish', 'finish_clan_roof', 'sgc_finish_bs_planned_roof'],
+  ]) {
+    let memory = emptyExperientialMemory();
+    const context = { slot: 'sgcworld01', identityKey: 'survivor-1', workflowKey: 'plan:starter-box:' + goal };
+    for (const [index, outcome] of ['failed', 'done', 'done'].entries()) {
+      const at = 1000 + index * 100;
+      memory = recordExperience(memory, { receiptId: 'approach-' + index,
+        domain: experientialDomainForGoal(approach), key: approach, action: 'move_to', outcome: 'done', context }, at);
+      const event = { receiptId: 'roof-' + index, domain: experientialDomainForGoal(goal),
+        key: goal, action, outcome, context };
+      memory = recordExperience(memory, event, at + 1);
+      memory = discoverSkill(memory, event.receiptId, at + 1);
+      if (index === 0) assert.equal(memory.skills.length, 0);
+    }
+    assert.equal(memory.skills.length, 1);
+    assert.deepEqual(memory.skills[0].sequence, ['move_to', action]);
+    assert.equal(memory.skills[0].domain, 'construction');
+    assert.equal(memory.skills[0].successes, 2);
+    assert.deepEqual(discoverSkill(memory, 'roof-2', 1300), memory);
+  }
+});
+
 test('experiential episodes are receipt-deduplicated and consolidated into bounded facts', () => {
   let memory = emptyExperientialMemory();
   const episode = { receiptId: 'receipt-1', domain: 'resource', key: 'Nail', action: 'pickup', outcome: 'done' };

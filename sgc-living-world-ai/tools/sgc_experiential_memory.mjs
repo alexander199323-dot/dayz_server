@@ -15,6 +15,7 @@ const allowedActions = new Set([
   'sgc_cut_spare_rags', 'sgc_stage_bs_wall_supply', 'sgc_finish_bs_floor',
   'sgc_place_bs_foundation', 'sgc_place_bs_headquarters',
   'sgc_place_bs_planned_wall', 'sgc_finish_bs_planned_wall',
+  'sgc_place_bs_planned_roof', 'sgc_finish_bs_planned_roof',
 ]);
 
 export function experientialDomainForGoal(goal) {
@@ -22,6 +23,7 @@ export function experientialDomainForGoal(goal) {
     || ['eat', 'drink', 'approach_well', 'drink_well'].includes(goal)) return 'survival';
   if (goal === 'greet_survivor') return 'social';
   if (goal.includes('wall') || goal.includes('floor') || goal.includes('foundation') || goal.includes('hq')
+    || goal === 'approach_roof' || goal === 'approach_roof_finish'
     || goal.startsWith('place_clan_') || goal.startsWith('finish_clan_')) return 'construction';
   if (goal.includes('clan') || goal.includes('handoff') || goal.includes('deliver')) return 'cooperation';
   if (goal.startsWith('gather_') || goal.includes('resource')
