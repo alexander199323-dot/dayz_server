@@ -526,3 +526,7 @@ GitHub verified the snapshot startup guard at revision `f5080eb761cc96c49a805fe2
 ## December 3 Copilot handover
 
 Copilot owns development. The native starter-box fixture verified physical construction and access through the completed roof. Keep autonomous procurement, cold recovery and matched native experiential learning open. Check the current roof action allowlist and construction goal classification before assigning learning credit.
+
+## December 15 starter-box restart checkpoint
+
+Isolated Utes instance 174 confirmed four snapped foundations, seam traversal, seven finished perimeter walls, and an operating door before the perimeter closed. The opening route measured a 0.43 m entry rise. After the last wall, DayZ refused the fixture's fixed exterior waypoint: `No dry, clear ground near the planned waypoint`. The trial ended before roof and cold-storage verification. The local retry uses native clearance to look for nearby footing on the exterior side, with the original passage, elevation and door-state assertions retained. PowerShell parsing and a rotated-entry mock passed. Repeat in an authorized offline window with the same staged package `02FE7838704DEE492916BE3F30E9106E006CE6E2142B2CD4764216A3651D5966` before qualifying cold persistence.
