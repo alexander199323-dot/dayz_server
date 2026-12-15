@@ -4,7 +4,8 @@ import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { currentSurvivorDeath, deathReplacementDue, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { currentSurvivorDeath, deathReplacementDue, newestTaggedAnchor, observedSurvivorLifecycle, readSurvivorSnapshot,
+  rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 
 test('roster recovery distinguishes previous server snapshots from a stalled or unreadable current slot', () => {
   const epoch = 180000;
@@ -44,6 +45,17 @@ test('a session token identifies a previous boot inside the legacy clock toleran
   const control = { ...entry, snapshot: { ...entry.snapshot, sgc_session: current } };
   assert.equal(rosterSnapshotState(control, clock, now), 'current');
   assert.equal(rosterSnapshotState(control, clock, now + 8000), 'hold');
+});
+
+test('session selection skips future, stale, and malformed anchors', () => {
+  const now = 22000;
+  const anchor = (written, sgc_session) => ({ written, snapshot: { sgc_session } });
+  const older = anchor(now - 200, '2026-12-15-22-9-1-38-54');
+  const current = anchor(now - 100, '2026-12-15-22-9-5-41-57');
+  const future = anchor(now + 1, '2026-12-15-22-9-6-12-14');
+  const malformed = anchor(now, 'bad-session');
+  assert.equal(newestTaggedAnchor([future, older, malformed, current], now, 15000), current);
+  assert.equal(newestTaggedAnchor([future, malformed, anchor(now - 15000, current.snapshot.sgc_session)], now, 15000), null);
 });
 
 test('a prior-session slot with a native save uses the production restore mailbox', () => {

@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { agentProfile } from './sgc_agent_profiles.mjs';
 import { observerJsonCache } from './sgc_observer_cache.mjs';
 import { activeHandoffApproach, nextSettlementMaterials, settlementOverview } from './sgc_settlements.mjs';
-import { observedSurvivorLifecycle } from './sgc_snapshots.mjs';
+import { bridgeSessionOf, newestTaggedAnchor, observedSurvivorLifecycle } from './sgc_snapshots.mjs';
 
 const directory = new URL('../../profiles/IsuSurvivor/', import.meta.url);
 const readAuxiliary = process.env.SGC_OBSERVER_AUX_CACHE === '1'
@@ -13,6 +13,8 @@ const readAuxiliary = process.env.SGC_OBSERVER_AUX_CACHE === '1'
 const page = await readFile(new URL('./sgc_observer.html', import.meta.url));
 const histories = new Map();
 const tracks = new Map();
+const anchorFile = /^state_(viktor|birgit|hanna)\.json$/;
+let trackedSession = null;
 let agents = [];
 let projects = [];
 let sampledAt = 0;
@@ -30,24 +32,38 @@ for (const [stage, classname] of Object.entries({ headquarters: 'BSBB_HQ_T1', fr
 
 async function sample() {
   const names = (await readdir(directory)).filter(name => {
-    if (/^state_(viktor|birgit|hanna)\.json$/.test(name)) return true;
+    if (anchorFile.test(name)) return true;
     const slot = /^state_sgcworld(\d{2})\.json$/.exec(name);
     return slot && Number(slot[1]) >= 1 && Number(slot[1]) <= rosterSize - 3;
   });
-  const now = Date.now();
-  const snapshots = await Promise.all(names.map(async filename => {
+  const entries = await Promise.all(names.map(async filename => {
     const path = new URL(filename, directory);
     try {
       const [file, metadata] = await Promise.all([readFile(path, 'utf8'), stat(path)]);
-      const { npc, command, seq, inventory, nearby_age_ms: observationAgeMs } = JSON.parse(file.replace(/^\uFEFF/, ''));
+      return { filename, written: metadata.mtimeMs, snapshot: JSON.parse(file.replace(/^\uFEFF/, '')) };
+    } catch {
+      return null;
+    }
+  }));
+  const now = Date.now();
+  const anchor = newestTaggedAnchor(entries.filter(entry => entry && anchorFile.test(entry.filename)), now, 15000);
+  const session = bridgeSessionOf(anchor?.snapshot);
+  if (session !== trackedSession) {
+    tracks.clear();
+    trackedSession = session;
+  }
+  const snapshots = await Promise.all(entries.filter(Boolean).map(async ({ filename, snapshot, written }) => {
+    try {
+      const { npc, command, seq, inventory, nearby_age_ms: observationAgeMs } = snapshot;
       if (!npc?.name) return null;
       const slot = filename.slice(6, -5);
       const optional = prefix => readAuxiliary(prefix + slot + '.json');
       const [decision, memory, grudges] = await Promise.all([
         optional('sgc_decision_'), optional('sgc_world_memory_'), optional('sgc_grudges_'),
       ]);
-      const ageMs = Date.now() - metadata.mtimeMs;
-      const fresh = ageMs >= 0 && ageMs < 15000;
+      const ageMs = now - written;
+      const sessionMatches = session ? snapshot.sgc_session === session : !snapshot.sgc_session;
+      const fresh = ageMs >= 0 && ageMs < 15000 && sessionMatches;
       const lifecycle = observedSurvivorLifecycle(npc, fresh);
       const live = lifecycle === 'physical';
       const position = [npc.pos_x, npc.pos_z].every(Number.isFinite) ? { x: npc.pos_x, z: npc.pos_z } : null;
@@ -77,7 +93,7 @@ async function sample() {
           observationAgeMs: Number.isFinite(observationAgeMs) ? observationAgeMs : 0,
         } : null,
         health: npc.health, energy: npc.energy, hydration: npc.water, profile: agentProfile(slot),
-        decision: decision?.id === command?.id ? decision : null,
+        decision: fresh && decision?.id === command?.id ? decision : null,
         memory: memory?.recent?.slice(-6) ?? [], headquarters: memory?.headquarters ?? null,
         goalPlan: memory?.goalPlan ?? null,
         navigationAvoidance: [

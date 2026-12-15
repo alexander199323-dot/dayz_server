@@ -7,6 +7,22 @@ function snapshotEpoch(written, uptime) {
   return Number.isFinite(epoch) && epoch >= 0 ? epoch : null;
 }
 
+export function bridgeSessionOf(snapshot) {
+  const session = snapshot?.sgc_session;
+  return typeof session === 'string' && session.length <= 64 && /^\d+(?:-\d+){7}$/.test(session)
+    ? session : null;
+}
+
+export function newestTaggedAnchor(entries, now, maxAgeMs) {
+  let newest = null;
+  for (const entry of entries) {
+    if (!entry || !Number.isFinite(entry.written) || entry.written > now || now - entry.written >= maxAgeMs
+      || !bridgeSessionOf(entry.snapshot)) continue;
+    if (!newest || entry.written > newest.written) newest = entry;
+  }
+  return newest;
+}
+
 export function rosterSnapshotState(entry, serverClock, now = Date.now()) {
   const serverEpoch = typeof serverClock === 'number' ? serverClock : serverClock?.epoch;
   const serverSession = typeof serverClock === 'object' ? serverClock?.session : undefined;
@@ -97,8 +113,7 @@ export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
       if (![true, false, 0, 1].includes(alive) || ![true, false, 0, 1].includes(spawned)
         || snapshotEpoch(file.mtimeMs, snapshot.uptime) === null
         || (snapshot.sgc_session != null && snapshot.sgc_session !== ''
-          && (typeof snapshot.sgc_session !== 'string' || !/^\d+(?:-\d+){7}$/.test(snapshot.sgc_session)
-            || snapshot.sgc_session.length > 64))) {
+          && !bridgeSessionOf(snapshot))) {
         throw new SyntaxError('Incomplete survivor snapshot');
       }
       return { snapshot, written: file.mtimeMs };

@@ -10,7 +10,8 @@ import { constructionRouteWaypoint, exteriorWorkWaypoint, fieldRouteStrides, mat
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
 import { createReasoningRouter, loadReasoningSettings, serveReasoning } from './sgc_reasoning.mjs';
-import { deathReplacementDue, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold, rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
+import { deathReplacementDue, newestTaggedAnchor, observedSurvivorLifecycle, readSurvivorSnapshot, rosterRecoveryHold,
+  rosterSnapshotState, rosterStartAction } from './sgc_snapshots.mjs';
 import { chooseLocalRecipeStep, chooseResourceBox, expeditionResources, recipeOutputPickup, resourceBoxObservation, verifyResourceBoxOutcome }
   from './sgc_resource_knowledge.mjs';
 import { activeHandoffApproach, assignSettlementBuilder, chooseSettlementWorker, constructionProgress, materialDeficits,
@@ -1750,8 +1751,7 @@ if (!apply) {
     const anchorStates = await Promise.all(anchors.map(readSlot));
     const anchorReadAt = Date.now();
     const recentAnchors = anchorStates.filter(entry => snapshotIsRecent(entry, anchorReadAt));
-    const sessionAnchor = recentAnchors.reduce((newest, entry) =>
-      entry.snapshot.sgc_session && (!newest || entry.written > newest.written) ? entry : newest, null);
+    const sessionAnchor = newestTaggedAnchor(recentAnchors, anchorReadAt, 8000);
     const anchor = sessionAnchor ?? (!serverSession ? recentAnchors[0] : null);
     if (!anchor) {
       for (const agent of decisionAgents) dropObservedReceipt(agent);
