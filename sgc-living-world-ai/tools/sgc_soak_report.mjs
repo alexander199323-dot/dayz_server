@@ -126,7 +126,7 @@ function correlate(windows, xKey, yKey) {
   return divisor ? round(cross / divisor) : null;
 }
 
-function windowAt(windows, at) {
+function firstWindowEndingAtOrAfter(windows, at) {
   let first = 0;
   let last = windows.length;
   while (first < last) {
@@ -134,7 +134,11 @@ function windowAt(windows, at) {
     if (windows[middle].until < at) first = middle + 1;
     else last = middle;
   }
-  const window = windows[first];
+  return first;
+}
+
+function windowAt(windows, at) {
+  const window = windows[firstWindowEndingAtOrAfter(windows, at)];
   if (window && at > window.from) return window;
 }
 
@@ -156,21 +160,33 @@ function pairClientWindows(client, timeline, windows) {
   const pairs = windows
     .filter(window => window.from >= timeline.from + uncertaintyMs && window.until <= timeline.until - uncertaintyMs)
     .map(({ from, until, over50, over100, maxGapMs }) => ({ from, until,
-      server: { over50, over100, maxGapMs }, client: { over50: 0, over100: 0 } }));
+      server: { over50, over100, maxGapMs }, client: { over50: 0, over100: 0, ambiguous50: 0, ambiguous100: 0 } }));
 
   for (const gap of timeline.slowGaps) {
-    const window = windowAt(pairs, gap.at);
-    if (!window) continue;
-    window.client.over50++;
-    if (gap.ms >= 100) window.client.over100++;
+    const earliest = gap.at - uncertaintyMs;
+    const latest = gap.at + uncertaintyMs;
+    const firstWindow = windowAt(pairs, earliest);
+    if (firstWindow && firstWindow === windowAt(pairs, latest)) {
+      firstWindow.client.over50++;
+      if (gap.ms >= 100) firstWindow.client.over100++;
+      continue;
+    }
+    if (!uncertaintyMs) continue;
+    for (let index = firstWindowEndingAtOrAfter(pairs, earliest); index < pairs.length; index++) {
+      const { from, client } = pairs[index];
+      if (latest <= from) break;
+      client.ambiguous50++;
+      if (gap.ms >= 100) client.ambiguous100++;
+    }
   }
 
-  const countWindows = threshold => {
+  const countWindows = (threshold, ambiguousThreshold) => {
     const counts = { both: 0, serverOnly: 0, clientOnly: 0, neither: 0 };
     for (const window of pairs) {
       const server = window.server[threshold] > 0;
       const clientStalled = window.client[threshold] > 0;
-      if (server && clientStalled) counts.both++;
+      if (!clientStalled && window.client[ambiguousThreshold] > 0) counts.uncertain = (counts.uncertain ?? 0) + 1;
+      else if (server && clientStalled) counts.both++;
       else if (server) counts.serverOnly++;
       else if (clientStalled) counts.clientOnly++;
       else counts.neither++;
@@ -178,8 +194,8 @@ function pairClientWindows(client, timeline, windows) {
     return counts;
   };
 
-  return { ...client, completePairedWindows: pairs.length, windowsAtLeast50Ms: countWindows('over50'),
-    windowsAtLeast100Ms: countWindows('over100'),
+  return { ...client, completePairedWindows: pairs.length, windowsAtLeast50Ms: countWindows('over50', 'ambiguous50'),
+    windowsAtLeast100Ms: countWindows('over100', 'ambiguous100'),
     windows: pairs.map(({ from, until, ...window }) =>
       ({ from: new Date(from).toISOString(), until: new Date(until).toISOString(), ...window })) };
 }

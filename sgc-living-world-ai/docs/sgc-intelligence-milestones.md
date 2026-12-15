@@ -436,6 +436,8 @@ The reviewed timing changes and native verification were published on `sgc-livin
 
 The client report now reads both the current PresentMon v2 CPU and GPU busy columns and their legacy aliases. The soak report can pair complete absolute-time windows with a dated client trace. New tests cover the pinned local timestamp format, out-of-order rows, partial windows, and server-only, client-only and shared stall windows. The 58-case Node suite passed. Repeat the joint capture during connected gameplay before attributing the reported stutter to a subsystem.
 
+15 December. The soak report now carries the PresentMon clock uncertainty into client stall assignment. A stall whose endpoint could fall in adjacent windows adds uncertainty to each affected window. The threshold summary reports `uncertain` when that uncertainty could change whether the window had a client stall. All 10 soak and client-frame tests passed, including a stall above 100 ms on a window boundary. Connected driving measurements remain pending.
+
 The paired report was verified at GitHub revision `aec6a023375f5b3d452336cf3a6ac650c1e4b36e`. [Published revision](https://github.com/alexander199323-dot/dayz_server/commit/aec6a023375f5b3d452336cf3a6ac650c1e4b36e)
 
 #### Native economy and observer follow-up
