@@ -218,3 +218,7 @@ English is set for the ISU menu and local model dialogue. The English voice pack
 ## December 3 Copilot handover
 
 Next acceptance order: autonomous starter box through cold recovery, matched driving versus idle measurements, and sustained 30-slot operation with identity and inventory continuity. Keep protected interactions and multi-player or fast-vehicle LOD in acceptance. Continue the existing native behavior, survival, clan logistics, navigation, monitoring and startup milestones as dependencies allow.
+
+### Starter-box cold-restart evidence
+
+Run `node tools/fixtures/verify_sgc_enclosure_restart.mjs <proof.json> <save.log> <cold.log>` against the isolated native runner's `verified-cold-storage.json` and the separate server script logs. The verifier requires different process identities, stored world evidence, distinct restore and doorway receipts, and matching class, yaw and durability for all 17 pieces. The runner must separately prove the actual positions, ownership and traversal. Keep WIP fixtures and live world data local.
