@@ -1,8 +1,10 @@
 param(
     [string]$StageManifest = (Join-Path $PSScriptRoot '../build/sgc-perf-release-261127/candidate.json'),
+    [string]$ProjectRoot = (Join-Path $PSScriptRoot '..'),
     [ValidateRange(133,199)][int]$Instance = 133,
     [string[]]$AdditionalGameProcess = @('RustClient'),
     [switch]$ColdRestart,
+    [switch]$VerifySessionBinding,
     [ValidateSet('Group','Member')][string]$CheckpointFault,
     [switch]$Run,
     [switch]$OfflineMaintenance,
@@ -13,13 +15,16 @@ $ErrorActionPreference = 'Stop'
 if ($CheckpointFault -and !$ColdRestart) {
     throw 'Checkpoint fault testing requires ColdRestart.'
 }
+if ($VerifySessionBinding -and !$ColdRestart) {
+    throw 'Session binding testing requires ColdRestart.'
+}
 if (!$OfflineMaintenance -or !$ConfirmProductionOffline) {
     throw 'Native tests require offline maintenance. Stop production and pass -OfflineMaintenance -ConfirmProductionOffline.'
 }
-$project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$project = (Resolve-Path -LiteralPath $ProjectRoot).Path
 $serverRoot = (Resolve-Path (Join-Path $project '..')).Path
 $build = Join-Path $project 'build'
-$offlineGuard = Join-Path $project 'tools/sgc_offline_maintenance.ps1'
+$offlineGuard = Join-Path $PSScriptRoot 'sgc_offline_maintenance.ps1'
 $null = . $offlineGuard
 $terrain = (Resolve-Path (Join-Path $build 'sgc-native-test-terrain-261127/@SgcTestTerrain')).Path
 $diagPath = (Resolve-Path (Join-Path $serverRoot '../DayZ/DayZDiag_x64.exe')).Path
@@ -214,6 +219,13 @@ function Invoke-LifecycleAction([string]$Action, [string]$Expected, [hashtable]$
     while ([DateTime]::UtcNow -lt $until) {
         Assert-Fixture
         try { $state = Get-Content -LiteralPath $snapshot -Raw | ConvertFrom-Json } catch { $state = $null }
+        if ($Expected -eq 'discarded' -and $state.errors -contains ("Discarded command from an earlier SGC session: " + $id)) {
+            if ($state.command.id -eq $id -or $state.npc.spawned -or $state.sgc_session -ne $proof.sessionBinding.current) {
+                throw 'The discarded restore was observed as an executed command or changed the slot.'
+            }
+            $proof.receipts += @{action=$Action;status='discarded';id=$id;pid=$process.Id}
+            return
+        }
         if ($state.command.id -eq $id -and $state.command.status -in @('done','failed')) {
             $proof.receipts += @{action=$Action;status=$state.command.status;id=$id;pid=$process.Id}
             if ($state.command.status -ne $Expected) { throw ('Unexpected receipt for ' + $Action + ': ' + $state.command.detail) }
@@ -337,6 +349,10 @@ function Restart-AfterCheckpoint([string]$BootName = 'cold') {
     $priorFile = Get-Item -LiteralPath $snapshot
     $priorHash = (Get-FileHash -LiteralPath $snapshot).Hash
     $priorWritten = $priorFile.LastWriteTimeUtc
+    if ($VerifySessionBinding) {
+        $priorSession = (Get-Content -LiteralPath $snapshot -Raw | ConvertFrom-Json).sgc_session
+        if (!$priorSession) { throw 'The original survivor snapshot did not identify its bridge session.' }
+    }
     $anchorPath = Join-Path $bridge 'state_viktor.json'
     $oldAnchorWritten = (Get-Item -LiteralPath $anchorPath).LastWriteTimeUtc
     # The production classifier tolerates up to 30 seconds of epoch skew.
@@ -358,6 +374,11 @@ function Restart-AfterCheckpoint([string]$BootName = 'cold') {
     } while ([DateTime]::UtcNow -lt $anchorDeadline)
     if (!$anchor -or $anchor.LastWriteTimeUtc -le $oldAnchorWritten -or
         $anchor.LastWriteTimeUtc -lt $process.StartTime.ToUniversalTime()) { throw 'No current anchor heartbeat after restart.' }
+    if ($VerifySessionBinding) {
+        $currentSession = (Get-Content -LiteralPath $anchorPath -Raw | ConvertFrom-Json).sgc_session
+        if (!$currentSession -or $currentSession -eq $priorSession) { throw 'The cold heartbeat did not identify a new bridge session.' }
+        $proof.sessionBinding = @{previous=$priorSession;current=$currentSession}
+    }
     if ((Get-Item -LiteralPath $snapshot).LastWriteTimeUtc -ne $priorWritten -or
         (Get-FileHash -LiteralPath $snapshot).Hash -ne $priorHash) { throw 'The saved slot produced a new snapshot before the restore.' }
 
@@ -415,7 +436,15 @@ try {
         Invoke-LifecycleAction 'sgc_test_restore_survivor' 'failed'
         $restoreAction = $proof.admission.command
     }
-    Invoke-LifecycleAction $restoreAction 'done'
+    if ($VerifySessionBinding) {
+        Invoke-LifecycleAction $restoreAction 'discarded' @{sgc_session=$proof.sessionBinding.previous}
+        if ((@(Read-ArchiveSignature) -join '|') -ne ($saved -join '|')) { throw 'A prior-session restore changed the native archive.' }
+        $proof.checks += 'previous_session_mailbox_discarded'
+        Invoke-LifecycleAction $restoreAction 'done' @{sgc_session=$proof.sessionBinding.current}
+        $proof.checks += 'current_session_restore_receipt'
+    } else {
+        Invoke-LifecycleAction $restoreAction 'done'
+    }
     Wait-FixturePhase 'restored'
     Invoke-LifecycleAction 'sgc_restore_survivor' 'failed'
     Invoke-LifecycleAction 'sgc_test_restore_survivor' 'failed'

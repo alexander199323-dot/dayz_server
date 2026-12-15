@@ -35,6 +35,27 @@ class IsuBridge
 
 	// Arena: eine Bridge-Instanz pro Agent (Id = Dateisuffix)
 	private static ref map<string, ref IsuBridge> s_Instances = new map<string, ref IsuBridge>();
+	private static string s_SgcSession;
+
+	private static string SgcSession()
+	{
+		if (s_SgcSession != "")
+			return s_SgcSession;
+		int year;
+		int month;
+		int day;
+		int hour;
+		int minute;
+		int second;
+		GetYearMonthDayUTC(year, month, day);
+		GetHourMinuteSecondUTC(hour, minute, second);
+		int firstRandom = Math.RandomInt(1, 2000000000);
+		int secondRandom = Math.RandomInt(1, 2000000000);
+		s_SgcSession = year.ToString() + "-" + month.ToString() + "-" + day.ToString() + "-" + hour.ToString();
+		s_SgcSession += "-" + minute.ToString() + "-" + second.ToString();
+		s_SgcSession += "-" + firstRandom.ToString() + "-" + secondRandom.ToString();
+		return s_SgcSession;
+	}
 	private static ref array<IsuBridge> s_SgcBridgeSchedule = new array<IsuBridge>();
 	private static int s_SgcScheduleCursor;
 	private static float s_SgcNextSlotJoin;
@@ -524,6 +545,11 @@ class IsuBridge
 
 		foreach (IsuCommand cmd : cmdFile.commands)
 		{
+			if (cmd && cmd.sgc_session != "" && cmd.sgc_session != SgcSession())
+			{
+				LogError("Discarded command from an earlier SGC session: " + cmd.id);
+				continue;
+			}
 			Dispatch(cmd);
 		}
 	}
@@ -9848,6 +9874,7 @@ class IsuBridge
 		IsuState state = new IsuState();
 		state.seq = m_Seq;
 		state.uptime = GetGame().GetTickTime();
+		state.sgc_session = SgcSession();
 		// 0.10.0 (24.10.2026): engage-Detail mit |SCHUSS=|HAND=|ESK=, npc.shots,
 		// side_command, Magazine mit echter Patronenzahl
 		state.bridge_version = "0.10.0";

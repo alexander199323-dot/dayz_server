@@ -30,6 +30,7 @@ import { discoverSkill, emptyExperientialMemory, experientialDomainForGoal, norm
 
 const server = fileURLToPath(new URL('../../', import.meta.url));
 const bridge = resolve(server, 'profiles/IsuSurvivor');
+let serverSession;
 const snapshotWork = { calls: 0, readAttempts: 0, decoded: 0, missing: 0, unreadable: 0, wallMs: 0 };
 const memoryWork = { reads: 0, readFailures: 0, readWallMs: 0, replacements: 0, replacementBytes: 0 };
 const receiptLatencyBoundsMs = [100, 500, 1000, 2500, 5000, 10000, 30000, 60000];
@@ -172,14 +173,24 @@ function snapshotIsRecent(entry, now) {
   return age >= 0 && age < 8000;
 }
 
+function currentObservation(entry, now = Date.now()) {
+  return snapshotIsRecent(entry, now)
+    && (!serverSession || entry.snapshot.sgc_session === serverSession);
+}
+
+function rosterState(entry, epoch) {
+  return rosterSnapshotState(entry, { epoch, session: serverSession });
+}
+
 function freshAlive(entry) {
-  return entry?.snapshot.npc.alive && snapshotIsRecent(entry, Date.now());
+  return entry?.snapshot.npc.alive && currentObservation(entry);
 }
 
 async function issue(slot, action, id = 'sgc-world-' + randomUUID()) {
   const tmp = resolve(bridge, id + '.tmp');
   const mailbox = resolve(bridge, 'commands_' + slot + '.json');
-  await writeFile(tmp, JSON.stringify({ commands: [{ id, x: 0, y: 0, z: 0, text: '', ...action }] }), { flag: 'wx' });
+  await writeFile(tmp, JSON.stringify({ commands: [{ id, x: 0, y: 0, z: 0, text: '', ...action,
+    ...(serverSession && { sgc_session: serverSession }) }] }), { flag: 'wx' });
   try {
     await link(tmp, mailbox);
   } finally {
@@ -192,7 +203,7 @@ async function waitForSpawn(agent, id, serverEpoch) {
   for (let i = 0; i < 20; i += 1) {
     const entry = await readSlot(agent.slot);
     const command = entry?.snapshot.command;
-    if (command?.id === id && (serverEpoch === undefined || rosterSnapshotState(entry, serverEpoch) === 'current')) {
+    if (command?.id === id && (serverEpoch === undefined || rosterState(entry, serverEpoch) === 'current')) {
       if (command.status === 'failed') throw new Error(agent.slot + ': ' + command.detail);
       if (freshAlive(entry) && entry.snapshot.npc.spawned && command.status === 'done') return;
     }
@@ -464,13 +475,13 @@ async function act(agent, activeMembers = []) {
   const assigned = shared?.builderAssignment;
   if (assigned?.slot === agent.slot && (assigned.expiresAt <= Date.now() || agent.returning
     || agent.goalPlan?.status === 'abandoned'
-    || (entry && Date.now() - entry.written < 8000 && cannotBuild(entry.snapshot.npc)))) {
+    || (currentObservation(entry) && cannotBuild(entry.snapshot.npc)))) {
     shared = { ...shared, builderAssignment: null };
     await savePlannerJson(constructionPath(agent.team), shared);
     constructionLedgers.set(agent.team, shared);
   }
-  if (clanDeliveryEnabled && shared?.handoffApproach?.from === agent.slot) {
-    const settled = settleHandoffApproach(shared, entry?.snapshot.command);
+  if (clanDeliveryEnabled && shared?.handoffApproach?.from === agent.slot && currentObservation(entry)) {
+    const settled = settleHandoffApproach(shared, entry.snapshot.command);
     if (settled !== shared) {
       shared = settled;
       await savePlannerJson(constructionPath(agent.team), shared);
@@ -480,7 +491,7 @@ async function act(agent, activeMembers = []) {
   let delivery = shared?.pendingHandoff;
   if (delivery?.offer.from === agent.slot) {
     const { to, resource } = delivery.offer;
-    const command = entry?.snapshot.command;
+    const command = currentObservation(entry) ? entry.snapshot.command : null;
     const observingPeer = materialHandoffOpen(delivery, Date.now())
       && (delivery.afterSender?.command?.status === 'done' || (command?.id === delivery.id && command.status === 'done'));
     const after = {
@@ -497,7 +508,7 @@ async function act(agent, activeMembers = []) {
   const heldClaims = clanReservations.get(agent.team);
   if (heldClaims?.length) {
     const claims = reconcileMaterialReservations(heldClaims, agent.slot,
-      entry && Date.now() - entry.written < 8000 ? entry.snapshot : null, Date.now());
+      currentObservation(entry) ? entry.snapshot : null, Date.now());
     if (claims.length !== heldClaims.length) await saveClanReservations(agent.team, claims);
   }
   const commandId = entry?.snapshot.command?.id;
@@ -1374,7 +1385,7 @@ function restoreAttemptMarked(slot) {
 }
 
 async function restoreSavedAnchor(agent, entry, epoch) {
-  const state = rosterSnapshotState(entry, epoch);
+  const state = rosterState(entry, epoch);
   if (state === 'current' && entry.snapshot.npc.spawned && freshAlive(entry)) return 'admitted';
   const hold = rosterRecoveryHold(entry, state);
   if (hold === 'recorded_death_review') {
@@ -1401,7 +1412,7 @@ function rosterCommand(agent, action, position = agent.home) {
 async function spawnFromExpansion(agent, serverEpoch, replacing = false) {
   for (let attempt = 0; attempt < Math.min(4, spawnPoints.length); attempt += 1) {
     const entry = await readSlot(agent.slot);
-    const state = rosterSnapshotState(entry, serverEpoch);
+    const state = rosterState(entry, serverEpoch);
     const lifecycle = state === 'current' ? observedSurvivorLifecycle(entry.snapshot.npc, true) : null;
     const eligible = replacing ? lifecycle === 'engine_reported_dead' : state === 'missing'
       || (lifecycle === 'unspawned' && !rosterRecoveryHold(entry, state));
@@ -1422,12 +1433,12 @@ async function spawnFromExpansion(agent, serverEpoch, replacing = false) {
 
 async function respawnIfDead(agent, serverEpoch) {
   const entry = await readSlot(agent.slot);
-  if (!deathReplacementDue(agent.slot, entry, serverEpoch, deaths)) return;
+  if (!deathReplacementDue(agent.slot, entry, { epoch: serverEpoch, session: serverSession }, deaths)) return;
   if (await spawnFromExpansion(agent, serverEpoch, true)) console.log(JSON.stringify({ event: 'respawn', slot: agent.slot }));
 }
 
 async function replaceRecordedDeath(agent, entry, serverEpoch) {
-  if (!deathReplacementDue(agent.slot, entry, serverEpoch, deaths)) return false;
+  if (!deathReplacementDue(agent.slot, entry, { epoch: serverEpoch, session: serverSession }, deaths)) return false;
   const npc = entry?.snapshot?.npc;
   if (!npc || !npc.spawned || (npc.alive !== false && npc.alive !== 0) || npc.health !== 0) return false;
   if (!await spawnFromExpansion(agent, serverEpoch, true)) return false;
@@ -1552,7 +1563,7 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
   const outcomes = new Map(roster.map(agent => [agent.slot, 'deferred']));
   for (const agent of roster) {
     const saved = await readSlot(agent.slot);
-    const state = rosterSnapshotState(saved, serverEpoch);
+    const state = rosterState(saved, serverEpoch);
     if (state !== 'previous' && !(state === 'current' && saved.snapshot.npc.spawned)) continue;
     const npc = saved.snapshot.npc;
     if (typeof npc.name === 'string' && npc.name.trim() && npc.name.length <= 64) agent.name = npc.name;
@@ -1617,7 +1628,7 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
       agent.nextPileApproachAt = memory?.nextPileApproachAt;
       for (const entry of memory?.recent ?? []) if (entry.status !== 'failed') rememberTeamFind(agent, entry);
       const live = await readSlot(agent.slot);
-      const slotState = rosterSnapshotState(live, serverEpoch);
+      const slotState = rosterState(live, serverEpoch);
       const hold = rosterRecoveryHold(live, slotState);
       if (hold) {
         if (hold === 'recorded_death_review') {
@@ -1738,15 +1749,21 @@ if (!apply) {
     if (reasoner) void reasoner.refresh();
     const anchorStates = await Promise.all(anchors.map(readSlot));
     const anchorReadAt = Date.now();
-    const anchor = anchorStates.find(entry => snapshotIsRecent(entry, anchorReadAt));
+    const recentAnchors = anchorStates.filter(entry => snapshotIsRecent(entry, anchorReadAt));
+    const sessionAnchor = recentAnchors.reduce((newest, entry) =>
+      entry.snapshot.sgc_session && (!newest || entry.written > newest.written) ? entry : newest, null);
+    const anchor = sessionAnchor ?? (!serverSession ? recentAnchors[0] : null);
     if (!anchor) {
       for (const agent of decisionAgents) dropObservedReceipt(agent);
       await delay(5000);
       continue;
     }
     const epoch = anchor.written - anchor.snapshot.uptime * 1000;
-    const restarted = serverEpoch === undefined || epoch > serverEpoch + 30000;
+    const session = anchor.snapshot.sgc_session;
+    const restarted = serverEpoch === undefined || (session ? session !== serverSession : epoch > serverEpoch + 30000);
     if (restarted) {
+      serverSession = session;
+      serverEpoch = epoch;
       anchorRecovery = undefined;
       nextAnchorAttempt = 0;
       deaths.clear();
@@ -1765,7 +1782,6 @@ if (!apply) {
     }
     if (restarted || (active.length < roster.length && Date.now() >= nextRosterAttempt)) {
       if (restarted) {
-        serverEpoch = epoch;
         for (const agent of decisionAgents) {
           agent.modelConsultation = null;
           dropObservedReceipt(agent);
@@ -1782,7 +1798,7 @@ if (!apply) {
         const entries = await Promise.all(roster.map(agent => readSlot(agent.slot)));
         active = roster.filter((agent, index) => {
           const entry = entries[index];
-          return rosterSnapshotState(entry, serverEpoch) === 'current' && entry.snapshot.npc.spawned && freshAlive(entry);
+          return rosterState(entry, serverEpoch) === 'current' && entry.snapshot.npc.spawned && freshAlive(entry);
         });
       }
       nextRosterAttempt = Date.now() + 30000;

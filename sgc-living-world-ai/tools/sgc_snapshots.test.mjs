@@ -33,6 +33,19 @@ test('malformed clocks cannot authenticate a current snapshot', () => {
   }
 });
 
+test('a session token identifies a previous boot inside the legacy clock tolerance', () => {
+  const now = 100000;
+  const current = '2026-12-15-22-9-5-41-57';
+  const previous = '2026-12-15-22-9-1-38-54';
+  const clock = { epoch: 97000, session: current };
+  const entry = { written: now - 100, snapshot: { uptime: 4, sgc_session: previous } };
+  assert.equal(rosterSnapshotState(entry, clock.epoch, now), 'current');
+  assert.equal(rosterSnapshotState(entry, clock, now), 'previous');
+  const control = { ...entry, snapshot: { ...entry.snapshot, sgc_session: current } };
+  assert.equal(rosterSnapshotState(control, clock, now), 'current');
+  assert.equal(rosterSnapshotState(control, clock, now + 8000), 'hold');
+});
+
 test('a prior-session slot with a native save uses the production restore mailbox', () => {
   assert.equal(rosterStartAction('previous', true, true), 'sgc_restore_survivor');
   assert.equal(rosterStartAction('previous', false, false), null);

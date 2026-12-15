@@ -104,7 +104,7 @@ test('a malformed spawned flag cannot drive an anchor action', { timeout: 30000 
   assert.ok(action, log);
 });
 
-async function recoveryClockFixture(t, invalidActorClock = false) {
+async function recoveryClockFixture(t, { invalidActorClock = false, closeRestart = false } = {}) {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-future-anchor-'));
   const bridge = join(root, 'profiles', 'IsuSurvivor');
@@ -122,7 +122,10 @@ async function recoveryClockFixture(t, invalidActorClock = false) {
   await copyPlannerFixture(checkout);
   const mission = 'mpmissions/empty.deerisle';
   const slot = 'sgcworld01';
-  const state = { uptime: 180, npc: { alive: 1, spawned: 1, health: 100, water: 500, energy: 5000,
+  const previousSession = '2026-12-15-22-9-1-38-54';
+  const currentSession = '2026-12-15-22-9-5-41-57';
+  const state = { uptime: 180, ...(closeRestart && { sgc_session: previousSession }),
+    npc: { alive: 1, spawned: 1, health: 100, water: 500, energy: 5000,
     name: 'Living fixture', classname: 'SurvivorF_Rebecca', sgc_team: 'sgc-squad-1', sgc_faction: 'raiders',
     pos_x: 148, pos_y: 1, pos_z: 150 },
     command: { id: '', action: '', status: 'idle' }, inventory: [], nearby: [], world: { time: '12:00' } };
@@ -136,7 +139,15 @@ async function recoveryClockFixture(t, invalidActorClock = false) {
     ['profiles/IsuSurvivor/state_' + slot + '.json', invalidActorClock ? { ...state, uptime: 1e308 } : state]);
   const anchor = join(bridge, 'state_viktor.json');
   const future = new Date(Date.now() + 120000);
-  if (!invalidActorClock) await utimes(anchor, future, future);
+  if (closeRestart) {
+    const previousWrite = new Date(Date.now() - 1500);
+    await writeFile(anchor, JSON.stringify({ uptime: 180, sgc_session: previousSession, npc: { alive: 0, spawned: 0 } }));
+    await utimes(anchor, previousWrite, previousWrite);
+    await writeFile(join(bridge, 'state_birgit.json'),
+      JSON.stringify({ uptime: 180, sgc_session: currentSession, npc: { alive: 0, spawned: 0 } }));
+  } else if (!invalidActorClock) {
+    await utimes(anchor, future, future);
+  }
   child = spawn(process.execPath, [join(checkout, 'tools', 'sgc_world_population.mjs'), '--apply', '--target=4'],
     { cwd: checkout, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
   exited = once(child, 'exit');
@@ -151,6 +162,11 @@ async function recoveryClockFixture(t, invalidActorClock = false) {
     command = await readMailbox(mailbox);
     if (command) break;
     await delay(80);
+  }
+  if (closeRestart) {
+    assert.equal(command?.action, 'sgc_restore_survivor', log);
+    assert.equal(command.sgc_session, currentSession);
+    return;
   }
   assert.equal(command, null, log);
   if (invalidActorClock) return;
@@ -172,7 +188,10 @@ test('a future-dated anchor cannot trigger survivor restoration', { timeout: 250
   t => recoveryClockFixture(t));
 
 test('an impossible survivor uptime cannot trigger restoration', { timeout: 25000 },
-  t => recoveryClockFixture(t, true));
+  t => recoveryClockFixture(t, { invalidActorClock: true }));
+
+test('a closely restarted bridge receives its own session on a saved survivor restore', { timeout: 25000 },
+  t => recoveryClockFixture(t, { closeRestart: true }));
 
 async function unsupportedLearningFixture(t, future, { unrecognized = true, outerExtension, verifyReceipt } = {}) {
   const parent = await realpath(tmpdir());

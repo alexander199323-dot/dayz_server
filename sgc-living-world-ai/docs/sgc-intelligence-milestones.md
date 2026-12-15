@@ -531,6 +531,8 @@ Copilot owns development. The native starter-box fixture verified physical const
 
 Isolated Utes instance 174 confirmed four snapped foundations, seam traversal, seven finished perimeter walls, and an operating door before the perimeter closed. The opening route measured a 0.43 m entry rise. After the last wall, DayZ refused the fixture's fixed exterior waypoint: `No dry, clear ground near the planned waypoint`. The trial ended before roof and cold-storage verification. The local retry uses native clearance to look for nearby footing on the exterior side, with the original passage, elevation and door-state assertions retained. PowerShell parsing and a rotated-entry mock passed. Repeat in an authorized offline window with the same staged package `02FE7838704DEE492916BE3F30E9106E006CE6E2142B2CD4764216A3651D5966` before qualifying cold persistence.
 
+Instance 173 confirmed four floors, their seams, and the first wall upgrade. The native clearance check then rejected the return from the deck to the previously measured exterior waypoint. The actor remained on the deck. A local fixture candidate retries nearby exterior footholds only on that refusal and retains the side, width and native action checks. Its mock passed. The post-perimeter, roof and cold phases remain pending.
+
 ## December 15 survivor archive census
 
 The read-only `tools/sgc_archive_census.mjs` accepts explicit Expansion AI archive directories. It checks pinned group records, the single member's top-level inventory index and referenced files. Three census regressions and eight snapshot tests passed.
@@ -562,3 +564,9 @@ The published baseline reproduced a restore request for a living slot after the 
 ## December 15 experiential memory compatibility
 
 The planner preserves unfamiliar experiential records and extension fields when writing strategic state. It holds malformed episode, fact, and transfer records out of learning while survival and strategic progression continue. Content validation runs when loading or persisting memory. Goal ranking keeps its existing bounded lookups. Fifty learning and decision tests and seven planner cases passed, including retention of a malformed fact through a simulated eating receipt. The exact runtime still requires native receipt and workload verification before deployment.
+
+## December 15 bridge session binding
+
+The staged bridge writes one session ID per engine run. The world planner selects the latest valid session-tagged anchor, distinguishes previous snapshots even inside the legacy clock tolerance, and binds its mailbox commands to the observed session. The bridge discards a mismatched tagged command before dispatch. Bridges and callers without session support retain legacy behavior.
+
+The synthetic close-restart fixture selected the current session and tagged the eligible restore. Stage-only packaging produced SHA-256 `6FE0FFE511D0CEC63C98A87B0377431E23DA3EA23700DBF810A59C103C5E0356`. The Enforce validator found zero errors. The isolated lifecycle runner supports `-ColdRestart -VerifySessionBinding` and an explicit `-ProjectRoot` when running from a publication checkout. It checks distinct boot sessions, refusal of a stale-session restore without archive changes, and acceptance of a current-session restore. Those native checks and production deployment remain pending.

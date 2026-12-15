@@ -7,13 +7,19 @@ function snapshotEpoch(written, uptime) {
   return Number.isFinite(epoch) && epoch >= 0 ? epoch : null;
 }
 
-export function rosterSnapshotState(entry, serverEpoch, now = Date.now()) {
+export function rosterSnapshotState(entry, serverClock, now = Date.now()) {
+  const serverEpoch = typeof serverClock === 'number' ? serverClock : serverClock?.epoch;
+  const serverSession = typeof serverClock === 'object' ? serverClock?.session : undefined;
   if (entry === null) return 'missing';
   if (!entry || !Number.isFinite(serverEpoch) || !Number.isFinite(now)
     || serverEpoch < 0 || entry.written > now) return 'hold';
 
   const observedEpoch = snapshotEpoch(entry.written, entry.snapshot?.uptime);
   if (observedEpoch === null) return 'hold';
+  if (serverSession) {
+    if (entry.snapshot.sgc_session !== serverSession) return 'previous';
+    return now - entry.written < 8000 ? 'current' : 'hold';
+  }
   if (observedEpoch < serverEpoch - 30000) return 'previous';
   if (observedEpoch > serverEpoch + 30000 || now - entry.written >= 8000) return 'hold';
   return 'current';
@@ -89,7 +95,10 @@ export async function readSurvivorSnapshot(path, wait = delay, onReadAttempt) {
       const alive = snapshot?.npc?.alive;
       const spawned = snapshot?.npc?.spawned;
       if (![true, false, 0, 1].includes(alive) || ![true, false, 0, 1].includes(spawned)
-        || snapshotEpoch(file.mtimeMs, snapshot.uptime) === null) {
+        || snapshotEpoch(file.mtimeMs, snapshot.uptime) === null
+        || (snapshot.sgc_session != null && snapshot.sgc_session !== ''
+          && (typeof snapshot.sgc_session !== 'string' || !/^\d+(?:-\d+){7}$/.test(snapshot.sgc_session)
+            || snapshot.sgc_session.length > 64))) {
         throw new SyntaxError('Incomplete survivor snapshot');
       }
       return { snapshot, written: file.mtimeMs };

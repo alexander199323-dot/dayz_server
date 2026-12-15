@@ -186,6 +186,7 @@ class IsuState
 {
 	int seq;                // monoton steigend pro Tick
 	float uptime;           // Serverlaufzeit in Sekunden
+	string sgc_session;
 	string bridge_version;
 	ref IsuNpcState npc;
 	ref IsuWorldState world;
@@ -213,6 +214,7 @@ class IsuState
 class IsuCommand
 {
 	string id;          // eindeutig, vom Daemon vergeben
+	string sgc_session; // Optional session binding supplied by the world planner.
 	string action;      // ping | spawn | move_to | stop | despawn | pickup | eat |
 	                    // drink | equip_best | engage | flee | adopt_nearest |
 	                    // teleport_player | spawn_item | spawn_infected |
