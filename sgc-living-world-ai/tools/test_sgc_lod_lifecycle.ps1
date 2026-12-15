@@ -13,6 +13,9 @@ $ErrorActionPreference = 'Stop'
 if ($CheckpointFault -and !$ColdRestart) {
     throw 'Checkpoint fault testing requires ColdRestart.'
 }
+if (!$OfflineMaintenance -or !$ConfirmProductionOffline) {
+    throw 'Native tests require offline maintenance. Stop production and pass -OfflineMaintenance -ConfirmProductionOffline.'
+}
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $serverRoot = (Resolve-Path (Join-Path $project '..')).Path
 $build = Join-Path $project 'build'
@@ -21,8 +24,6 @@ $null = . $offlineGuard
 $terrain = (Resolve-Path (Join-Path $build 'sgc-native-test-terrain-261127/@SgcTestTerrain')).Path
 $diagPath = (Resolve-Path (Join-Path $serverRoot '../DayZ/DayZDiag_x64.exe')).Path
 $guard = (Resolve-Path (Join-Path $build 'sgc-lod-261127/diagnostic-budget.ps1')).Path
-$query = Join-Path $build 'sgc-performance-261126/query-players.mjs'
-if (!$OfflineMaintenance) { $query = (Resolve-Path -LiteralPath $query).Path }
 $spec = Get-Content -LiteralPath $StageManifest -Raw | ConvertFrom-Json
 $candidate = (Get-Item -LiteralPath $spec.Path).FullName
 $resolvedBuild = (Resolve-Path -LiteralPath $build).Path
@@ -36,17 +37,6 @@ $dependencies = foreach ($folder in '@CF','@Dabs Framework','@DayZ-Expansion-Bun
     (Resolve-Path -LiteralPath (Join-Path $serverRoot $folder)).Path
 }
 $mods = (@($dependencies) + @($terrain)) -join ';'
-if ([bool]$OfflineMaintenance -ne [bool]$ConfirmProductionOffline) {
-    throw 'Pass both -OfflineMaintenance and -ConfirmProductionOffline to use offline maintenance mode.'
-}
-$livePid = $null
-$liveStarted = $null
-if (!$OfflineMaintenance) {
-    $live = @(Get-Process DayZServer_x64 | Where-Object Path -eq (Join-Path $serverRoot 'DayZServer_x64.exe'))
-    if ($live.Count -ne 1) { throw 'Expected one running production DayZ server.' }
-    $livePid = $live[0].Id
-    $liveStarted = $live[0].StartTime
-}
 $script:offlineSafety = $null
 $lastSafetyCheck = [DateTime]::MinValue
 $gameProcesses = @('DayZ_x64') + @($AdditionalGameProcess | Where-Object { $_ })
@@ -58,20 +48,13 @@ function Assert-NoGameClient {
 
 function Assert-Host([int]$MinimumMiB) {
     Assert-NoGameClient
-    if ($OfflineMaintenance) {
-        $verifyStable = !$script:offlineSafety
-        $safety = Assert-SgcOfflineMaintenance -ServerRoot $serverRoot -OwnerConfirmed:$ConfirmProductionOffline -VerifyStable:$verifyStable
-        if ($script:offlineSafety -and
-            (($script:offlineSafety.idleLauncherShellPids -join ',') -ne ($safety.idleLauncherShellPids -join ','))) {
-            throw 'Offline maintenance refused: the StartDayZ.bat process set changed during the fixture.'
-        }
-        $script:offlineSafety = $safety
-    } else {
-        $production = Get-Process -Id $livePid -ErrorAction SilentlyContinue
-        if (!$production -or $production.StartTime -ne $liveStarted) { throw 'The production DayZ process changed.' }
-        $players = & node $query
-        if ($LASTEXITCODE -or [string]$players -ne '0') { throw 'Production is occupied or its game query is unavailable.' }
+    $verifyStable = !$script:offlineSafety
+    $safety = Assert-SgcOfflineMaintenance -ServerRoot $serverRoot -OwnerConfirmed:$ConfirmProductionOffline -VerifyStable:$verifyStable
+    if ($script:offlineSafety -and
+        (($script:offlineSafety.idleLauncherShellPids -join ',') -ne ($safety.idleLauncherShellPids -join ','))) {
+        throw 'Offline maintenance refused: the StartDayZ.bat process set changed during the fixture.'
     }
+    $script:offlineSafety = $safety
     $available = [int](Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes
     if ($available -lt $MinimumMiB) { throw "Host headroom is $available MiB. The isolated fixture requires $MinimumMiB MiB." }
     return $available
@@ -88,9 +71,9 @@ Assert-DiagnosticIdle
 if (!$Run) {
     [pscustomobject]@{
         ready=$true
-        mode=$(if ($OfflineMaintenance) { 'offline_maintenance' } else { 'production_online' })
-        productionPid=$livePid
-        productionQuery=$(if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' })
+        mode='offline_maintenance'
+        productionPid=$null
+        productionQuery='skipped_after_owner_confirmation'
         supervisor=$script:offlineSafety
         headroomMiB=$available
         capMiB=$cap
@@ -149,8 +132,8 @@ $proof = [ordered]@{
     from=$at.ToString('o');run=$tag;stageSha256=$spec.SHA256;peakMiB=0;passed=$false
     coldRestart=[bool]$ColdRestart;boots=@();receipts=@();checks=@()
     checkpointFault=$CheckpointFault
-    offlineMaintenance=[bool]$OfflineMaintenance;productionPid=$livePid
-    productionQuery=$(if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' })
+    offlineMaintenance=[bool]$OfflineMaintenance;productionPid=$null
+    productionQuery='skipped_after_owner_confirmation'
     offlineSafety=$script:offlineSafety
 }
 
@@ -464,8 +447,8 @@ try {
         $null = $process.WaitForExit(5000)
     }
     $proof.offlineMaintenance = [bool]$OfflineMaintenance
-    $proof.productionPid = $livePid
-    $proof.productionQuery = if ($OfflineMaintenance) { 'skipped_after_owner_confirmation' } else { 'zero_players' }
+    $proof.productionPid = $null
+    $proof.productionQuery = 'skipped_after_owner_confirmation'
     $proof.offlineSafety = $script:offlineSafety
     $proof.to = [DateTimeOffset]::Now.ToString('o')
     $proof | ConvertTo-Json -Depth 6 -Compress | Tee-Object -FilePath (Join-Path $root 'result.json')

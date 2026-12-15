@@ -69,3 +69,5 @@ Build autonomous DayZ survivors that explore and loot, gather and craft, build a
 ## December 3 Copilot handover
 
 GitHub Copilot is the exclusive development writer. Codex is read-only until the owner explicitly assigns a new writing turn. Respect current ownership and deployment gates. Start with LOCAL_AGENT_HANDOVER.md and LOCAL_AGENT_STATE.json.
+
+Native DayZ diagnostics and live production must run in separate windows. Before a native test, stop the production server and restart manager, then pass the offline preflight. Verify the diagnostic has exited before starting live DayZ.

@@ -30,6 +30,10 @@ while ($true) {
         $existing | Wait-Process
         Start-Sleep -Seconds $restartDelaySeconds
     }
+    if (Get-Process -Name DayZDiag_x64 -ErrorAction SilentlyContinue) {
+        Write-Log 'Production startup refused: a native DayZ diagnostic is still running.'
+        exit 1
+    }
     $startTime = Get-Date
     try {
         Write-Log 'Starting DayZ server.'
