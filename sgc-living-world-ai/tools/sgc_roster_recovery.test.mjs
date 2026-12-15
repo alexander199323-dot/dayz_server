@@ -104,6 +104,62 @@ test('a malformed spawned flag cannot drive an anchor action', { timeout: 30000 
   assert.ok(action, log);
 });
 
+test('the planner resumes a recently blocked patrol with a shorter local leg', { timeout: 20000 }, async t => {
+  const parent = await realpath(tmpdir());
+  const root = await mkdtemp(join(parent, 'sgc-patrol-recovery-'));
+  const checkout = join(root, 'checkout');
+  let child;
+  let exited;
+  t.after(async () => {
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+    assert.equal(dirname(await realpath(root)), parent);
+    await rm(root, { recursive: true, force: true });
+  });
+  await copyPlannerFixture(checkout);
+  const mission = 'mpmissions/empty.deerisle';
+  const slot = 'sgcworld01';
+  const bridge = 'profiles/IsuSurvivor/';
+  const origin = { x: 150, z: 150 };
+  const profile = (await readJson(join(checkout, 'arena', 'sgc-survivor-personalities.json')))[slot];
+  const range = 55 + profile.skills.exploration * 8 + profile.riskTolerance * 3;
+  const until = Date.now() + 120000;
+  await writeFixture(root,
+    [mission + '/expansion/settings/SpawnSettings.json', { SpawnLocations: [{ Name: 'fixture', Positions: [[150, 0, 150]] }] }],
+    [mission + '/env/zombie_territories.xml',
+      '<zone name="InfectedVillage" x="400" z="150" /><zone name="InfectedVillage" x="150" z="450" />'],
+    [mission + '/mapgrouppos.xml', '<group name="Land_House" pos="600 1 600" />'],
+    [mission + '/db/types.xml', '<type name="Nail"><nominal>1</nominal></type>'],
+    [bridge + 'state_viktor.json', { uptime: 180, npc: { alive: 0, spawned: 0 } }],
+    [bridge + 'state_' + slot + '.json', { uptime: 180,
+      npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: 5000, name: 'Fixture',
+        sgc_team: 'sgc-squad-1', sgc_faction: 'raiders', pos_x: origin.x, pos_y: 1, pos_z: origin.z },
+      command: { id: '', action: '', status: 'idle' }, inventory: [], nearby: [], world: { time: '12:00' } }],
+    [bridge + 'sgc_world_memory_' + slot + '.json', { waypointAvoidance: [
+      { kind: 'clearance', x: origin.x + range, z: origin.z, origin, until },
+      { kind: 'clearance', x: origin.x, z: origin.z + range, origin, until },
+    ] }]);
+  child = spawn(process.execPath, [join(checkout, 'tools', 'sgc_world_population.mjs'), '--apply', '--target=4'],
+    { cwd: checkout, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  exited = once(child, 'exit');
+  let log = '';
+  child.stdout.on('data', data => { log += data; });
+  child.stderr.on('data', data => { log += data; });
+  const deadline = Date.now() + 7500;
+  let command;
+  while (Date.now() < deadline) {
+    assert.equal(child.exitCode, null, log);
+    command = await readMailbox(join(root, bridge, 'commands_' + slot + '.json'));
+    if (command) break;
+    await delay(80);
+  }
+  assert.equal(command?.action, 'move_to', log);
+  assert.ok(Math.abs(command.x - origin.x - range * 0.6) < 0.01, JSON.stringify(command));
+  assert.equal(command.z, origin.z);
+});
+
 test('the planner resumes a cold settlement project and keeps unverified construction fenced off', { timeout: 25000 }, async t => {
   // The actual planner derives its server root from its copied tool path. Every mailbox stays in this fixture.
   const parent = await realpath(tmpdir());

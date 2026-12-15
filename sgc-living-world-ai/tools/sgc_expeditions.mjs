@@ -80,6 +80,18 @@ export function routeLeg(origin, destination, range) {
     z: origin.z + (destination.z - origin.z) * stride };
 }
 
+export function fieldRouteStrides(avoidance, origin, range, now) {
+  // Several blocked destinations at the same stride can leave the actor in place.
+  let blockedAtRange = 0;
+  for (const point of avoidance ?? []) {
+    if (point?.kind !== 'clearance' || point.exteriorWork || !(point.until > now)
+        || ![point.x, point.z, point.origin?.x, point.origin?.z].every(Number.isFinite)
+        || distance(point.origin, origin) > 12 || Math.abs(distance(point, origin) - range) > range * 0.18) continue;
+    if (++blockedAtRange === 2) return [range * 0.6, range * 0.35, range];
+  }
+  return [range];
+}
+
 export function constructionRouteWaypoint(origin, destination, avoidance, now, range = 750) {
   if (![origin?.x, origin?.z, destination?.x, destination?.z, now, range].every(Number.isFinite) || range <= 0) return null;
   const dx = destination.x - origin.x;

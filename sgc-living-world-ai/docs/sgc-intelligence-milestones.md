@@ -540,3 +540,9 @@ The read-only `tools/sgc_archive_census.mjs` accepts explicit Expansion AI archi
 - The November 27 checkpoint had 30 matching indexes. Slot 11 has the earlier body class already identified in the held-survivor audit.
 
 Index agreement is a preflight check. Recovery still requires native loading, identity and inventory reconciliation, and duplicate refusal.
+
+## December 15 patrol clearance recovery
+
+A live survivor accumulated seven native clearance refusals while the planner tried different destinations at the same stride from one position. After two such refusals, field patrol now tests shorter legs from that position against the existing avoidance records. Ordinary strides resume when the survivor moves away or the refusals expire. DayZ still decides whether each waypoint is traversable.
+
+The planner fixture reproduced a stall on the installed runtime source and selected a 60 percent leg on the updated publication source and the narrow candidate based on the installed runtime. The candidate changes two planner modules. Native arrival with this candidate remains to be verified.

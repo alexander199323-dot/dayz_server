@@ -1,9 +1,26 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { constructionRouteWaypoint, exteriorWorkWaypoint, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg,
+import { constructionRouteWaypoint, exteriorWorkWaypoint, fieldRouteStrides, nextExpeditionStep, recordExpeditionRoute, rememberWaypointFailure, routeLeg,
   shouldCountGoalPlanFailure, waypointAvailable } from './sgc_expeditions.mjs';
 
 const origin = { x: 0, z: 0 };
+
+test('switches field patrol to shorter strides after two clearance refusals from the same origin', () => {
+  const now = 1000;
+  const reason = 'No dry, clear ground near the planned waypoint';
+  const first = rememberWaypointFailure([], origin, { x: 90, z: 0 }, reason, undefined, now);
+  assert.deepEqual(fieldRouteStrides(first, origin, 90, now), [90]);
+
+  const two = rememberWaypointFailure(first, origin, { x: 0, z: 90 }, reason, undefined, now);
+  const strides = fieldRouteStrides(two, origin, 90, now);
+  assert.deepEqual(strides.map(stride => Math.round(stride * 10) / 10), [54, 31.5, 90]);
+  const destination = { x: 300, z: 0 };
+  assert.equal(waypointAvailable(two, origin, routeLeg(origin, destination, 90), now), false);
+  assert.equal(waypointAvailable(two, origin, routeLeg(origin, destination, strides[0]), now), true);
+
+  assert.deepEqual(fieldRouteStrides(two, { x: 54, z: 0 }, 90, now), [90]);
+  assert.deepEqual(fieldRouteStrides(two, origin, 90, two[1].until), [90]);
+});
 
 function recordArrival(records, id, waypoint, now) {
   const pending = { id, goal: 'seek_base_material', routeOrigin: origin,

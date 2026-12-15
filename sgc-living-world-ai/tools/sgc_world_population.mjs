@@ -5,7 +5,7 @@ import { canRetryWeaponReload, dressingPickup, findLooseMagazineForUnload, hasRe
   modelDecisionKey, projectWorkInterval, provisionNeed, provisionSupplies, rankGoals, receiptActionMismatch, shouldConsultModel,
   summarizePlannerWindow, spareRagRecipe, survivalGoal, survivalResponse, terminalReceipt, weaponReloadInventoryKey }
   from './sgc_agent_decisions.mjs';
-import { constructionRouteWaypoint, exteriorWorkWaypoint, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
+import { constructionRouteWaypoint, exteriorWorkWaypoint, fieldRouteStrides, materialExpedition, nextExpeditionStep, recordExpeditionRoute, recordExpeditionStep, rememberWaypointFailure, routeLeg,
   shouldCountGoalPlanFailure, sharedExpeditionRouteWarnings, waypointAvailable }
   from './sgc_expeditions.mjs';
 import { updateGoalPlan } from './sgc_goal_plan.mjs';
@@ -371,21 +371,35 @@ function rememberTeamFind(agent, entry) {
   team.set(agent.slot, entry);
   memoriesByTeam.set(agent.team, team);
 }
-function fieldDestination(agent, origin, range, now) {
+function fieldRoute(agent, origin, range, now) {
   agent.visitedSites ??= new Set();
   if (agent.explorationSite && distance(origin, agent.explorationSite) <= 24) {
     agent.visitedSites.add(agent.explorationSite);
     agent.explorationSite = null;
   }
-  const available = site => waypointAvailable(agent.waypointAvoidance, origin, routeLeg(origin, site, range), now);
-  if (agent.explorationSite && available(agent.explorationSite)) return agent.explorationSite;
-  const candidates = explorationSites.filter(site => distance(origin, site) > 24 && available(site));
-  const unvisited = candidates.filter(site => !agent.visitedSites.has(site));
+  const strides = fieldRouteStrides(agent.waypointAvoidance, origin, range, now);
+  const route = site => {
+    for (const stride of strides) {
+      const waypoint = routeLeg(origin, site, stride);
+      if (waypointAvailable(agent.waypointAvoidance, origin, waypoint, now)) return { site, waypoint };
+    }
+    return null;
+  };
+  if (agent.explorationSite) {
+    const current = route(agent.explorationSite);
+    if (current) return current;
+  }
+  const candidates = explorationSites.flatMap(site => {
+    const candidate = distance(origin, site) > 24 ? route(site) : null;
+    return candidate ? [candidate] : [];
+  });
+  const unvisited = candidates.filter(candidate => !agent.visitedSites.has(candidate.site));
   if (!unvisited.length) agent.visitedSites.clear();
   const score = site => distance(origin, site) / (site.kind === 'InfectedArmy' && agent.personality.skills.combat >= 4 ? 1.25 : 1);
-  agent.explorationSite = (unvisited.length ? unvisited : candidates).reduce((best, site) =>
-    !best || score(site) < score(best) ? site : best, null);
-  return agent.explorationSite;
+  const selected = (unvisited.length ? unvisited : candidates).reduce((best, candidate) =>
+    !best || score(candidate.site) < score(best.site) ? candidate : best, null);
+  agent.explorationSite = selected?.site ?? null;
+  return selected;
 }
 
 const telemetryStarted = Date.now();
@@ -999,7 +1013,8 @@ async function act(agent, activeMembers = []) {
     const explorationRange = 55 + skills.exploration * 8 + agent.personality.riskTolerance * 3;
     const range = preferredHours ? explorationRange : explorationRange * 0.65;
     const navigationNow = Date.now();
-    const destination = fieldDestination(agent, origin, range, navigationNow);
+    const patrol = fieldRoute(agent, origin, range, navigationNow);
+    const destination = patrol?.site;
     if (navigationNow >= (agent.nextBuildingAt ?? 0)) {
       const building = lootBuildings.flatMap(site => {
         if (site === agent.lastBuilding) return [];
@@ -1015,7 +1030,7 @@ async function act(agent, activeMembers = []) {
         agent.candidateBuilding = building.site;
       }
     }
-    if (destination) actions.set('patrol', { action: 'move_to', ...routeLeg(origin, destination, range) });
+    if (patrol) actions.set('patrol', { action: 'move_to', ...patrol.waypoint });
   }
   const buildGoals = ['draw_blueprint', 'gather_blueprint_paper', 'place_clan_hq', 'approach_clan_site',
     'place_clan_foundation', 'approach_foundation', 'stage_foundation_supply', 'approach_foundation_supply',
