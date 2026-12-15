@@ -530,3 +530,13 @@ Copilot owns development. The native starter-box fixture verified physical const
 ## December 15 starter-box restart checkpoint
 
 Isolated Utes instance 174 confirmed four snapped foundations, seam traversal, seven finished perimeter walls, and an operating door before the perimeter closed. The opening route measured a 0.43 m entry rise. After the last wall, DayZ refused the fixture's fixed exterior waypoint: `No dry, clear ground near the planned waypoint`. The trial ended before roof and cold-storage verification. The local retry uses native clearance to look for nearby footing on the exterior side, with the original passage, elevation and door-state assertions retained. PowerShell parsing and a rotated-entry mock passed. Repeat in an authorized offline window with the same staged package `02FE7838704DEE492916BE3F30E9106E006CE6E2142B2CD4764216A3651D5966` before qualifying cold persistence.
+
+## December 15 survivor archive census
+
+The read-only `tools/sgc_archive_census.mjs` accepts explicit Expansion AI archive directories. It checks pinned group records and single-member headers. Two census regressions and eight snapshot tests passed.
+
+- Live storage had three matching group/member headers and 27 absent group directories.
+- The November 29 rollback had 29 matching headers and a truncated group record for slot 11. Fourteen body classes differed from the retained snapshots, three matched, and twelve snapshots lacked a class.
+- The November 27 checkpoint had 30 matching headers. Slot 11 has the earlier body class already identified in the held-survivor audit.
+
+Header agreement is a preflight check. Recovery still requires native loading, identity and inventory reconciliation, and duplicate refusal.
