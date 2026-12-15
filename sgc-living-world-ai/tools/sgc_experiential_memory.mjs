@@ -40,11 +40,34 @@ export function emptyExperientialMemory() {
 
 function validMemory(memory) {
   return memory && memory.version === EXPERIENCE_SCHEMA
-    && Array.isArray(memory.episodes) && memory.facts && typeof memory.facts === 'object'
+    && Array.isArray(memory.episodes) && memory.facts && typeof memory.facts === 'object' && !Array.isArray(memory.facts)
     && Array.isArray(memory.skills)
-    && (!memory.unverifiedSkills || Array.isArray(memory.unverifiedSkills))
-    && (!memory.relationships || typeof memory.relationships === 'object')
-    && (!memory.transfers || Array.isArray(memory.transfers));
+    && (memory.unverifiedSkills == null || Array.isArray(memory.unverifiedSkills))
+    && (memory.relationships == null || (typeof memory.relationships === 'object' && !Array.isArray(memory.relationships)))
+    && (memory.transfers == null || Array.isArray(memory.transfers));
+}
+
+function validEpisode(record) {
+  return record && typeof record.receiptId === 'string' && typeof record.domain === 'string'
+    && typeof record.action === 'string' && ['done', 'failed'].includes(record.outcome);
+}
+
+function validFact(record) {
+  return record && typeof record.key === 'string' && typeof record.action === 'string'
+    && Number.isInteger(record.successes) && record.successes >= 0
+    && Number.isInteger(record.failures) && record.failures >= 0
+    && Number.isFinite(record.utility) && Number.isFinite(record.confidence);
+}
+
+function validTransfer(transfer) {
+  return transfer && typeof transfer.receiptId === 'string' && typeof transfer.sourceSlot === 'string'
+    && typeof transfer.recipientSlot === 'string' && typeof transfer.skillKey === 'string';
+}
+
+export function supportsExperientialMemory(memory) {
+  return validMemory(memory) && memory.episodes.every(validEpisode)
+    && Object.values(memory.facts).every(records => Array.isArray(records) && records.every(validFact))
+    && (memory.transfers == null || memory.transfers.every(validTransfer));
 }
 
 function validSkillEvidence(skill) {
@@ -76,12 +99,7 @@ export function normalizeExperientialMemory(memory) {
   const facts = {};
   for (const [domain, records] of Object.entries(memory.facts)) {
     if (!Array.isArray(records)) continue;
-    facts[domain] = records.filter(record =>
-      record && typeof record.key === 'string' && typeof record.action === 'string'
-      && Number.isInteger(record.successes) && record.successes >= 0
-      && Number.isInteger(record.failures) && record.failures >= 0
-      && Number.isFinite(record.utility) && Number.isFinite(record.confidence))
-      .slice(-factLimit);
+    facts[domain] = records.filter(validFact).slice(-factLimit);
   }
   const skills = [];
   const unverifiedSkills = Array.isArray(memory.unverifiedSkills) ? memory.unverifiedSkills.slice(-skillLimit) : [];
@@ -94,19 +112,14 @@ export function normalizeExperientialMemory(memory) {
   }
   return {
     version: EXPERIENCE_SCHEMA,
-    episodes: memory.episodes.filter(record =>
-      record && typeof record.receiptId === 'string' && typeof record.domain === 'string'
-      && typeof record.action === 'string' && ['done', 'failed'].includes(record.outcome))
-      .slice(-episodeLimit),
+    episodes: memory.episodes.filter(validEpisode).slice(-episodeLimit),
     facts,
     skills: skills.slice(-skillLimit),
     unverifiedSkills: unverifiedSkills.slice(-skillLimit),
     relationships: memory.relationships && typeof memory.relationships === 'object'
       ? memory.relationships : {},
     transfers: Array.isArray(memory.transfers)
-      ? memory.transfers.filter(transfer => transfer && typeof transfer.receiptId === 'string'
-        && typeof transfer.sourceSlot === 'string' && typeof transfer.recipientSlot === 'string'
-        && typeof transfer.skillKey === 'string').slice(-16)
+      ? memory.transfers.filter(validTransfer).slice(-16)
       : [],
   };
 }

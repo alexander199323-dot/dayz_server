@@ -558,3 +558,7 @@ The matched-age follow-up sampled the same installed PBO with three active survi
 ## December 15 recovery clock guard
 
 The published baseline reproduced a restore request for a living slot after the leading anchor's snapshot timestamp was set 120 seconds ahead. The planner now requires a non-future write time for anchor selection and fresh living observations. The same fixture held the restore request and resumed with a second current anchor while the first remained future-dated. The impossible-uptime, malformed-anchor and patrol controls passed. Close-restart process identity still requires native verification.
+
+## December 15 experiential memory compatibility
+
+The planner preserves unfamiliar experiential records and extension fields when writing strategic state. It holds malformed episode, fact, and transfer records out of learning while survival and strategic progression continue. Content validation runs when loading or persisting memory. Goal ranking keeps its existing bounded lookups. Fifty learning and decision tests and seven planner cases passed, including retention of a malformed fact through a simulated eating receipt. The exact runtime still requires native receipt and workload verification before deployment.

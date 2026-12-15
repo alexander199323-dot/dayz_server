@@ -24,7 +24,8 @@ import { link, lstat, readFile, rename, stat, unlink, writeFile } from 'node:fs/
 import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { discoverSkill, experientialDomainForGoal, normalizeExperientialMemory, recordExperience, recordSkillReuse, skillForGoal }
+import { discoverSkill, emptyExperientialMemory, experientialDomainForGoal, normalizeExperientialMemory, recordExperience, recordSkillReuse,
+  skillForGoal, supportsExperientialMemory }
   from './sgc_experiential_memory.mjs';
 
 const server = fileURLToPath(new URL('../../', import.meta.url));
@@ -1490,8 +1491,13 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
   const expeditionRoutes = learnExpeditionRoutes && receipt
     ? recordExpeditionRoute(previous.expeditionRoutes, previous.pendingAction, receipt, npc, event.at)
     : previous.expeditionRoutes;
-  let experientialMemory = normalizeExperientialMemory(previous.experientialMemory);
-  if (receipt) {
+  const unsupportedMemory = previous.experientialMemory != null && !supportsExperientialMemory(previous.experientialMemory);
+  if (unsupportedMemory && !agent.warnedExperientialMemory) {
+    console.error(JSON.stringify({ event: 'experiential_memory_unrecognized', slot: agent.slot }));
+  }
+  agent.warnedExperientialMemory = unsupportedMemory;
+  let experientialMemory = unsupportedMemory ? emptyExperientialMemory() : normalizeExperientialMemory(previous.experientialMemory);
+  if (receipt && !unsupportedMemory) {
     const domain = experientialDomainForGoal(goal);
     const action = receipt.action ?? skillPending?.site?.action ?? 'move_to';
     experientialMemory = recordExperience(experientialMemory, {
@@ -1514,11 +1520,12 @@ async function rememberSupply(agent, goal, detail, npc, receipt, pendingAction =
     }
   }
   await savePlannerJson(file, {
+    ...previous,
     recent: event ? [...history.filter(entry => entry.id !== event.id).slice(-19), event] : history.slice(-20),
-    headquarters: agent.headquarters, pendingAction, goalPlan: agent.goalPlan,
+    headquarters: agent.headquarters, pendingAction, pendingExpedition: undefined, goalPlan: agent.goalPlan,
     foundationCount: agent.foundationCount, floorCount: agent.floorCount, constructionSearch: agent.constructionSearch,
     expeditionRoutes,
-    experientialMemory,
+    experientialMemory: unsupportedMemory ? previous.experientialMemory : { ...previous.experientialMemory, ...experientialMemory },
     waypointAvoidance: agent.waypointAvoidance?.filter(point => point.until > Date.now()),
     nextResourceBoxAt: agent.nextResourceBoxAt,
     nextGroundRecipeAt: agent.nextGroundRecipeAt,
@@ -1601,7 +1608,8 @@ async function bringOnline(serverEpoch, previouslyAdmitted) {
       agent.floorCount = memory?.floorCount;
       agent.constructionSearch = memory?.constructionSearch;
       if (learnExpeditionRoutes) agent.expeditionRoutes = memory?.expeditionRoutes;
-      agent.experientialMemory = normalizeExperientialMemory(memory?.experientialMemory);
+      agent.experientialMemory = supportsExperientialMemory(memory?.experientialMemory)
+        ? normalizeExperientialMemory(memory.experientialMemory) : emptyExperientialMemory();
       agent.waypointAvoidance = Array.isArray(memory?.waypointAvoidance) ? memory.waypointAvoidance : [];
       agent.goalPlan = memory?.goalPlan;
       agent.nextResourceBoxAt = memory?.nextResourceBoxAt;

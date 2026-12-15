@@ -174,6 +174,106 @@ test('a future-dated anchor cannot trigger survivor restoration', { timeout: 250
 test('an impossible survivor uptime cannot trigger restoration', { timeout: 25000 },
   t => recoveryClockFixture(t, true));
 
+async function unsupportedLearningFixture(t, future, { unrecognized = true, outerExtension, verifyReceipt } = {}) {
+  const parent = await realpath(tmpdir());
+  const root = await mkdtemp(join(parent, 'sgc-future-learning-'));
+  const bridge = join(root, 'profiles', 'IsuSurvivor');
+  const checkout = join(root, 'checkout');
+  let child;
+  let exited;
+  t.after(async () => {
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+    assert.equal(dirname(await realpath(root)), parent);
+    await rm(root, { recursive: true, force: true });
+  });
+  await copyPlannerFixture(checkout);
+  const mission = 'mpmissions/empty.deerisle';
+  const slot = 'sgcworld01';
+  const state = { uptime: 180, npc: { alive: 1, spawned: 1, health: 100, water: 5000, energy: 1000,
+    name: 'Living fixture', classname: 'SurvivorF_Rebecca', sgc_team: 'sgc-squad-1', sgc_faction: 'raiders',
+    pos_x: 148, pos_y: 1, pos_z: 150 },
+    command: { id: '', action: '', status: 'idle' },
+    inventory: [{ classname: 'Apple', health: 100, quantity: 1, food_safe: true }],
+    nearby: [], world: { time: '12:00' } };
+  await writeFixture(root,
+    [mission + '/expansion/settings/SpawnSettings.json', { SpawnLocations: [{ Name: 'fixture', Positions: [[148, 0, 150]] }] }],
+    [mission + '/env/zombie_territories.xml', '<zone name="InfectedVillage" x="220" z="220" />'],
+    [mission + '/mapgrouppos.xml', '<group name="Land_House" pos="168 1 150" />'],
+    [mission + '/db/types.xml', '<type name="Nail"><nominal>1</nominal></type>'],
+    ['profiles/IsuSurvivor/state_viktor.json', { uptime: 180, npc: { alive: 0, spawned: 0 } }],
+    ['profiles/IsuSurvivor/state_' + slot + '.json', state],
+    ['profiles/IsuSurvivor/sgc_world_memory_' + slot + '.json', {
+      experientialMemory: future, ...(outerExtension && { extension: outerExtension }),
+    }]);
+  child = spawn(process.execPath, [join(checkout, 'tools', 'sgc_world_population.mjs'), '--apply', '--target=4'],
+    { cwd: checkout, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  exited = once(child, 'exit');
+  let log = '';
+  child.stdout.on('data', data => { log += data; });
+  child.stderr.on('data', data => { log += data; });
+  const deadline = Date.now() + 18000;
+  let command;
+  while (Date.now() < deadline) {
+    assert.equal(child.exitCode, null, log);
+    command = await readMailbox(join(bridge, 'commands_' + slot + '.json'));
+    if (command) break;
+    await delay(80);
+  }
+  assert.ok(command, log);
+  assert.equal(command.action, 'eat', log);
+  const memoryPath = join(bridge, 'sgc_world_memory_' + slot + '.json');
+  let saved = await readJson(memoryPath);
+  assert.deepEqual(saved.experientialMemory, future);
+  if (outerExtension) assert.deepEqual(saved.extension, outerExtension);
+  if (unrecognized) assert.match(log, /"event":"experiential_memory_unrecognized"/);
+  else assert.doesNotMatch(log, /"event":"experiential_memory_unrecognized"/);
+  if (!verifyReceipt) return;
+
+  await unlink(join(bridge, 'commands_' + slot + '.json'));
+  const anchor = join(bridge, 'state_viktor.json');
+  const slotState = join(bridge, 'state_' + slot + '.json');
+  const fed = { ...state, npc: { ...state.npc, energy: 3000 }, inventory: [],
+    command: { id: command.id, action: 'eat', status: 'done' } };
+  await writeFile(slotState, JSON.stringify(fed));
+  const receiptDeadline = Date.now() + 27000;
+  while (Date.now() < receiptDeadline) {
+    assert.equal(child.exitCode, null, log);
+    const now = new Date();
+    await utimes(anchor, now, now);
+    await utimes(slotState, now, now);
+    saved = await readJson(memoryPath);
+    if (saved.recent?.some(event => event.id === command.id)) break;
+    await delay(500);
+  }
+  assert.ok(saved.recent?.some(event => event.id === command.id), log);
+  assert.deepEqual(saved.experientialMemory, future);
+}
+
+test('planner actions preserve unsupported experiential memory', { timeout: 25000 }, t =>
+  unsupportedLearningFixture(t, { version: 99, episodes: [{ receiptId: 'future-receipt' }], futureField: { kept: true } }));
+
+test('planner actions preserve malformed experiential memory', { timeout: 25000 }, t =>
+  unsupportedLearningFixture(t, { version: 1, episodes: 'bad', facts: null, skills: [] }));
+
+test('planner actions preserve malformed experiential collection types', { timeout: 25000 }, t =>
+  unsupportedLearningFixture(t, { ...emptyExperientialMemory(), facts: ['unrecognized facts'] }));
+
+test('planner actions preserve malformed experiential fact records through a survival receipt', { timeout: 40000 }, t =>
+  unsupportedLearningFixture(t, { ...emptyExperientialMemory(), facts: { resource: [{ key: 'preserve-incomplete-fact' }] } },
+    { verifyReceipt: true }));
+
+test('planner actions preserve malformed skill-transfer records', { timeout: 25000 }, t =>
+  unsupportedLearningFixture(t, { ...emptyExperientialMemory(), transfers: [{ receiptId: 'incomplete-transfer' }] }));
+
+test('planner actions preserve compatible experiential memory extensions', { timeout: 25000 }, t =>
+  unsupportedLearningFixture(t, { ...emptyExperientialMemory(), extension: { kept: true } }, { unrecognized: false }));
+
+test('planner actions preserve unrelated strategic memory fields', { timeout: 25000 }, t =>
+  unsupportedLearningFixture(t, emptyExperientialMemory(), { unrecognized: false, outerExtension: { kept: true } }));
+
 test('the planner resumes a recently blocked patrol with a shorter local leg', { timeout: 20000 }, async t => {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-patrol-recovery-'));
