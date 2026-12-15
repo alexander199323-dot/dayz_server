@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 const issuesUrl = 'https://api.github.com/repos/alexander199323-dot/dayz_server/issues?state=open&labels=sgc-ready&per_page=50';
 const taskPattern = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/;
 
-export async function readApprovedAssignments({ approvedIssues, trustedAuthors, completedTasks = [], retainedIssue, token, fetcher = fetch }) {
+export async function readApprovedAssignments({ approvedIssues, trustedAuthors, completedTasks = [], retainedIssue, token, fetcher = fetch, signal = AbortSignal.timeout(8000) }) {
   const authors = new Map(trustedAuthors.map(({ id, login }) => [id, login]));
   if (!token || !authors.size || [...authors].some(([id, login]) =>
     !Number.isSafeInteger(id) || id <= 0 || typeof login !== 'string' || !/^[A-Za-z0-9-]+$/.test(login))) {
@@ -30,7 +30,7 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
     response = await fetcher(url, {
       headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, 'X-GitHub-Api-Version': '2022-11-28' },
       redirect: 'error',
-      signal: AbortSignal.timeout(8000),
+      signal,
     });
   } catch {
     return { status: 'offline', assignments: [] };
@@ -86,6 +86,21 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
       || !Array.isArray(issue.labels) || !issue.labels.some(label => label?.name === 'sgc-ready')) continue;
     if (typeof issue.title !== 'string' || !issue.title.startsWith('[' + approval.taskId + ']')) continue;
     assignments.push({ number: issue.number, taskId: approval.taskId, priority: approval.priority });
+  }
+  if (retainedIssue === undefined && issues.length === 50) {
+    // A full first page can hide an older locally approved issue. Resolve only
+    // missing approvals, using the existing authenticated exact-issue checks.
+    const listed = new Set(issues.map(issue => issue?.number));
+    for (const [number, approval] of approvals) {
+      if (listed.has(number) || completed.has(approval.taskId)) continue;
+      const result = await readApprovedAssignments({
+        approvedIssues: [{ number, ...approval }], trustedAuthors, completedTasks,
+        retainedIssue: number, token, fetcher, signal,
+      });
+      if (result.status === 'http_404' || result.status === 'http_410') continue;
+      if (result.status !== 'ok') return result;
+      assignments.push(...result.assignments);
+    }
   }
   assignments.sort((a, b) => b.priority - a.priority || a.number - b.number);
   return { status: 'ok', assignments: assignments.filter(({ taskId }) => {

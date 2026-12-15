@@ -113,3 +113,28 @@ test('revalidates an exact retained issue and rejects revoked or replaced assign
   });
   assert.deepEqual(revoked, { status: 'ok', assignments: [] });
 });
+
+test('a full issue page does not hide a higher-priority locally approved assignment', async () => {
+  const page = [issue(3, 'ORCH-MVP'), ...Array.from({ length: 49 }, (_, i) => issue(100 + i, 'UNAPPROVED-99'))];
+  const paths = [];
+  const result = await readApprovedAssignments({
+    ...config, completedTasks: ['BLD-10'],
+    fetcher: async url => {
+      const path = new URL(url).pathname;
+      paths.push(path);
+      return fakeResponse(path.endsWith('/issues') ? page : issue(2, 'ORCH-MVP'));
+    },
+  });
+  assert.deepEqual(paths.map(path => path.split('/').at(-1)), ['issues', '2']);
+  assert.deepEqual(result, { status: 'ok', assignments: [{ number: 2, taskId: 'ORCH-MVP', priority: 10 }] });
+});
+
+test('a throttle checking a missing approval prevents dispatch from an incomplete queue', async () => {
+  const page = [issue(3, 'ORCH-MVP'), ...Array.from({ length: 49 }, (_, i) => issue(100 + i, 'UNAPPROVED-99'))];
+  const result = await readApprovedAssignments({
+    ...config,
+    fetcher: async url => new URL(url).pathname.endsWith('/issues') ? fakeResponse(page)
+      : new Response(null, { status: 429, headers: { 'retry-after': '90' } }),
+  });
+  assert.deepEqual(result, { status: 'throttled', assignments: [], retryAfterSeconds: 90 });
+});
