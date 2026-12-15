@@ -104,6 +104,76 @@ test('a malformed spawned flag cannot drive an anchor action', { timeout: 30000 
   assert.ok(action, log);
 });
 
+async function recoveryClockFixture(t, invalidActorClock = false) {
+  const parent = await realpath(tmpdir());
+  const root = await mkdtemp(join(parent, 'sgc-future-anchor-'));
+  const bridge = join(root, 'profiles', 'IsuSurvivor');
+  const checkout = join(root, 'checkout');
+  let child;
+  let exited;
+  t.after(async () => {
+    if (child) {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+    }
+    assert.equal(dirname(await realpath(root)), parent);
+    await rm(root, { recursive: true, force: true });
+  });
+  await copyPlannerFixture(checkout);
+  const mission = 'mpmissions/empty.deerisle';
+  const slot = 'sgcworld01';
+  const state = { uptime: 180, npc: { alive: 1, spawned: 1, health: 100, water: 500, energy: 5000,
+    name: 'Living fixture', classname: 'SurvivorF_Rebecca', sgc_team: 'sgc-squad-1', sgc_faction: 'raiders',
+    pos_x: 148, pos_y: 1, pos_z: 150 },
+    command: { id: '', action: '', status: 'idle' }, inventory: [], nearby: [], world: { time: '12:00' } };
+  await writeFixture(root,
+    [mission + '/expansion/settings/SpawnSettings.json', { SpawnLocations: [{ Name: 'fixture', Positions: [[148, 0, 150]] }] }],
+    [mission + '/env/zombie_territories.xml', '<zone name="InfectedVillage" x="220" z="220" />'],
+    [mission + '/mapgrouppos.xml', '<group name="Land_House" pos="168 1 150" />'],
+    [mission + '/db/types.xml', '<type name="Nail"><nominal>1</nominal></type>'],
+    [mission + '/storage_1/expansion/ai/SGC_' + slot + '/group.bin', 'fixture archive'],
+    ['profiles/IsuSurvivor/state_viktor.json', { uptime: 180, npc: { alive: 0, spawned: 0 } }],
+    ['profiles/IsuSurvivor/state_' + slot + '.json', invalidActorClock ? { ...state, uptime: 1e308 } : state]);
+  const anchor = join(bridge, 'state_viktor.json');
+  const future = new Date(Date.now() + 120000);
+  if (!invalidActorClock) await utimes(anchor, future, future);
+  child = spawn(process.execPath, [join(checkout, 'tools', 'sgc_world_population.mjs'), '--apply', '--target=4'],
+    { cwd: checkout, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  exited = once(child, 'exit');
+  let log = '';
+  child.stdout.on('data', data => { log += data; });
+  child.stderr.on('data', data => { log += data; });
+  const mailbox = join(bridge, 'commands_' + slot + '.json');
+  const heldUntil = Date.now() + 3500;
+  let command;
+  while (Date.now() < heldUntil) {
+    assert.equal(child.exitCode, null, log);
+    command = await readMailbox(mailbox);
+    if (command) break;
+    await delay(80);
+  }
+  assert.equal(command, null, log);
+  if (invalidActorClock) return;
+  const current = new Date();
+  await writeFile(join(bridge, 'state_birgit.json'), JSON.stringify({ uptime: 180, npc: { alive: 0, spawned: 0 } }));
+  await utimes(join(bridge, 'state_' + slot + '.json'), current, current);
+  const deadline = Date.now() + 13000;
+  while (Date.now() < deadline) {
+    assert.equal(child.exitCode, null, log);
+    command = await readMailbox(mailbox);
+    if (command) break;
+    await delay(80);
+  }
+  assert.ok(command, log);
+  assert.notEqual(command.action, 'sgc_restore_survivor', log);
+}
+
+test('a future-dated anchor cannot trigger survivor restoration', { timeout: 25000 },
+  t => recoveryClockFixture(t));
+
+test('an impossible survivor uptime cannot trigger restoration', { timeout: 25000 },
+  t => recoveryClockFixture(t, true));
+
 test('the planner resumes a recently blocked patrol with a shorter local leg', { timeout: 20000 }, async t => {
   const parent = await realpath(tmpdir());
   const root = await mkdtemp(join(parent, 'sgc-patrol-recovery-'));

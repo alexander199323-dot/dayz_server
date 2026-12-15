@@ -554,3 +554,7 @@ The DayZ 1.30.164.423 minidump shows a read access violation at executable offse
 Lightweight soak samples now include the Rust client presence flag. The report can therefore classify agreement across sampled workload windows without enabling detailed host counters. The successor capture uses the revised collector and preserves the original process boundary.
 
 The matched-age follow-up sampled the same installed PBO with three active survivors and zero players. At process ages 539–779 seconds, the interrupted process recorded nine gaps of at least 50 ms, a 90 ms maximum and a 59 MiB private-memory increase. At ages 547–777 seconds, the successor recorded ten such gaps, a 92 ms maximum and a 62 MiB increase. Both recorded zero gaps of at least 100 ms. The successor ran for about four hours and logged successful termination. The two samples provide a comparable zero-player baseline. The older collector did not record Rust client presence. Connected driving measurements and crash causation remain open.
+
+## December 15 recovery clock guard
+
+The published baseline reproduced a restore request for a living slot after the leading anchor's snapshot timestamp was set 120 seconds ahead. The planner now requires a non-future write time for anchor selection and fresh living observations. The same fixture held the restore request and resumed with a second current anchor while the first remained future-dated. The impossible-uptime, malformed-anchor and patrol controls passed. Close-restart process identity still requires native verification.

@@ -165,8 +165,14 @@ async function readSlot(slot) {
   return entry;
 }
 
+function snapshotIsRecent(entry, now) {
+  if (!Number.isFinite(entry?.written)) return false;
+  const age = now - entry.written;
+  return age >= 0 && age < 8000;
+}
+
 function freshAlive(entry) {
-  return entry?.snapshot.npc.alive && Date.now() - entry.written < 8000;
+  return entry?.snapshot.npc.alive && snapshotIsRecent(entry, Date.now());
 }
 
 async function issue(slot, action, id = 'sgc-world-' + randomUUID()) {
@@ -1723,8 +1729,9 @@ if (!apply) {
   for (let cycle = 0;; cycle += 1) {
     if (reasoner) void reasoner.refresh();
     const anchorStates = await Promise.all(anchors.map(readSlot));
-    const anchor = anchorStates.find(entry => entry && Date.now() - entry.written < 8000);
-    if (!anchor || Date.now() - anchor.written >= 8000) {
+    const anchorReadAt = Date.now();
+    const anchor = anchorStates.find(entry => snapshotIsRecent(entry, anchorReadAt));
+    if (!anchor) {
       for (const agent of decisionAgents) dropObservedReceipt(agent);
       await delay(5000);
       continue;
