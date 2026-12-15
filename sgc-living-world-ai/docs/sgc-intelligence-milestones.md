@@ -533,10 +533,10 @@ Isolated Utes instance 174 confirmed four snapped foundations, seam traversal, s
 
 ## December 15 survivor archive census
 
-The read-only `tools/sgc_archive_census.mjs` accepts explicit Expansion AI archive directories. It checks pinned group records and single-member headers. Two census regressions and eight snapshot tests passed.
+The read-only `tools/sgc_archive_census.mjs` accepts explicit Expansion AI archive directories. It checks pinned group records, the single member's top-level inventory index and referenced files. Three census regressions and eight snapshot tests passed.
 
-- Live storage had three matching group/member headers and 27 absent group directories.
-- The November 29 rollback had 29 matching headers and a truncated group record for slot 11. Fourteen body classes differed from the retained snapshots, three matched, and twelve snapshots lacked a class.
-- The November 27 checkpoint had 30 matching headers. Slot 11 has the earlier body class already identified in the held-survivor audit.
+- Live storage had three matching group and member indexes and 27 absent group directories.
+- The November 29 rollback had 29 matching indexes and a truncated group record for slot 11. Fourteen body classes differed from the retained snapshots, three matched, and twelve snapshots lacked a class.
+- The November 27 checkpoint had 30 matching indexes. Slot 11 has the earlier body class already identified in the held-survivor audit.
 
-Header agreement is a preflight check. Recovery still requires native loading, identity and inventory reconciliation, and duplicate refusal.
+Index agreement is a preflight check. Recovery still requires native loading, identity and inventory reconciliation, and duplicate refusal.
