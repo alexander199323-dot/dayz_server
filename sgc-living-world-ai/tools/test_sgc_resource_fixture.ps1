@@ -49,6 +49,18 @@ if ($control) {
     })
 }
 if ($running.Count -ne 1) { throw 'The matching isolated DayZ process is unavailable.' }
+$isolatedPid = $running[0].ProcessId
+
+function Assert-ResourceFixtureIsolation {
+    if (Get-Process -Name DayZServer_x64 -ErrorAction SilentlyContinue | Where-Object {
+        $_.Id -ne $isolatedPid -or $_.Path -ne $isolatedPath
+    }) {
+        throw 'Resource fixture refused: a live or unrecognized DayZ server is running.'
+    }
+}
+
+Assert-ResourceFixtureIsolation
+
 if ($Case -contains 'settlement-hq') {
     if (!$control -or !$running[0].CommandLine.Contains('@BS Base Building') -or
         !(Test-Path -LiteralPath (Join-Path $bridge.FullName 'sgc-bs-foundation.txt') -PathType Leaf)) {
@@ -76,6 +88,7 @@ function Read-FixtureState([string]$Slot) {
 }
 
 function Invoke-FixtureAction([string]$Slot, [string]$Action, [hashtable]$Fields = @{}, [int]$Timeout = 32) {
+    Assert-ResourceFixtureIsolation
     $id = 'resource-fixture-' + [guid]::NewGuid().ToString('N')
     $command = @{ id = $id; action = $Action; text = ''; x = 0; y = 0; z = 0 }
     foreach ($key in $Fields.Keys) { $command[$key] = $Fields[$key] }
@@ -86,6 +99,7 @@ function Invoke-FixtureAction([string]$Slot, [string]$Action, [hashtable]$Fields
     Move-Item -LiteralPath $temporary -Destination $mailbox
     foreach ($attempt in 1..$Timeout) {
         Start-Sleep -Seconds 1
+        Assert-ResourceFixtureIsolation
         $state = Read-FixtureState $Slot
         if ($state.command.id -eq $id -and $state.command.status -in @('done', 'failed')) { return $state }
     }
