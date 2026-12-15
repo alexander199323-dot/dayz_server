@@ -152,10 +152,10 @@ try {
         $interfaceCounters = $null
         $processCounters = $null
         $processCounterTime = $null
+        $rust = @(Get-Process RustClient -ErrorAction SilentlyContinue)
         if ($DetailedHost) {
             $processCounters = Read-OptionalCounters 'Win32_Process' "ProcessId=$serverId"
             $processCounterTime = $clock.Elapsed.TotalSeconds
-            $rust = @(Get-Process RustClient -ErrorAction SilentlyContinue)
             $logicalCpu = @(Read-OptionalCounters 'Win32_PerfFormattedData_PerfOS_Processor' |
                 Where-Object Name -ne '_Total' | ForEach-Object {
                     [ordered]@{ logicalId = $_.Name; busyPercent = [int]$_.PercentProcessorTime }
@@ -221,13 +221,13 @@ try {
             players = $query.players; loopbackQueryMs = $query.latencyMs
             localClient = [bool](Get-Process DayZ_x64 -ErrorAction SilentlyContinue)
             diagnostic = [bool](Get-Process DayZDiag_x64,DayZServer_x64 -ErrorAction SilentlyContinue | Where-Object Id -ne $serverId)
+            rustClient = $rust.Count -gt 0
             collectorMs = [math]::Round(($clock.Elapsed.TotalSeconds - $elapsed) * 1000)
         }
         if ($DetailedHost) {
             $sample.hostCpu = $logicalCpu
             $sample.hostNetwork = $network
             $sample.serverProcess = $serverProcess
-            $sample.rustClient = $rust.Count -gt 0
             if ($rust.Count) {
                 $sample.rustPrivateMiB = [math]::Round(($rust | Measure-Object PrivateMemorySize64 -Sum).Sum / 1MB)
                 $sample.rustWorkingMiB = [math]::Round(($rust | Measure-Object WorkingSet64 -Sum).Sum / 1MB)

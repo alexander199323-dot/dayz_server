@@ -546,3 +546,9 @@ Index agreement is a preflight check. Recovery still requires native loading, id
 A live survivor accumulated seven native clearance refusals while the planner tried different destinations at the same stride from one position. After two such refusals, field patrol now tests shorter legs from that position against the existing avoidance records. Ordinary strides resume when the survivor moves away or the refusals expire. DayZ still decides whether each waypoint is traversable.
 
 The planner fixture reproduced a stall on the installed runtime source and selected a 60 percent leg on the updated publication source and the narrow candidate based on the installed runtime. The candidate changes two planner modules. Native arrival with this candidate remains to be verified.
+
+## December 15 production crash and workload capture
+
+The DayZ 1.30.164.423 minidump shows a read access violation at executable offset `0x51ee8c` after roughly 13 minutes. Windows recorded the same exception and offset on the same build three times on December 3 and 4. The server manager started a successor. The interrupted capture sampled three active survivors and zero players for four minutes. Private memory ranged from 8,374 to 8,662 MiB. The longest complete-window gap was 90 ms and coincided with 2,080 terrain warnings, with zero bridge calls in that update. The crash caller and the cause of the gap remain unverified.
+
+Lightweight soak samples now include the Rust client presence flag. The report can therefore classify agreement across sampled workload windows without enabling detailed host counters. The successor capture uses the revised collector and preserves the original process boundary.
