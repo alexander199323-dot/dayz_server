@@ -5,18 +5,23 @@ const pieces = {
   BSBB_FOUND4_T1: 4, BSBB_WALL4_PLK: 7, BSBB_WALLDOOR_PLK: 1, BSBB_DOOR1_T1: 1, BSBB_FLATROOF4_T1: 4,
 };
 const expectedCount = Object.values(pieces).reduce((sum, count) => sum + count, 0);
-const checkpoint = /\[SgcEnclosurePersistence\] (save|cold) (\S+) owned_pieces=(\d+)\s*$/gm;
-const pieceLine = /\[SgcEnclosurePiece\] phase=(save|cold) index=(\d+) type=(\w+) yaw=([-+\d.eE]+) health=([-+\d.eE]+)\s*$/gm;
+const checkpoint = /\[SgcEnclosurePersistence\] (save|cold) (\S+) owned_pieces=(\d+)\s*$/;
+const pieceLine = /\[SgcEnclosurePiece\] phase=(save|cold) index=(\d+) type=(\w+) yaw=([-+\d.eE]+) health=([-+\d.eE]+)\s*$/;
 const sha256 = /^[\da-f]{64}$/i;
+const storageBasename = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 function collect(log, phase) {
-  const reported = [...log.matchAll(checkpoint)];
-  if (reported.length !== 1 || reported[0][1] !== phase || Number(reported[0][3]) !== expectedCount) {
+  const evidence = log.split(/\r?\n/).filter(line => /\[SgcEnclosure(?:Persistence|Piece)\]/.test(line));
+  const reported = evidence.pop()?.match(checkpoint);
+  if (!reported || reported[1] !== phase || Number(reported[3]) !== expectedCount) {
     throw new Error(phase + ': expected one complete checkpoint');
   }
   const state = new Map();
   const counts = new Map();
-  for (const [, measuredPhase, rawIndex, type, rawYaw, rawHealth] of log.matchAll(pieceLine)) {
+  for (const line of evidence) {
+    const piece = line.match(pieceLine);
+    if (!piece) throw new Error(phase + ': invalid enclosure evidence before checkpoint');
+    const [, measuredPhase, rawIndex, type, rawYaw, rawHealth] = piece;
     const index = Number(rawIndex);
     const yaw = Number(rawYaw);
     const health = Number(rawHealth);
@@ -30,21 +35,23 @@ function collect(log, phase) {
   if (Object.entries(pieces).some(([type, count]) => counts.get(type) !== count)) {
     throw new Error(phase + ': incomplete enclosure state');
   }
-  return { nonce: reported[0][2], state };
+  return { nonce: reported[2], state };
 }
 
 export function verifyEnclosureRestart(proof, saveLog, coldLog) {
   const starts = [Date.parse(proof.FirstStart), Date.parse(proof.ColdStart)];
   const pids = [proof.FirstPid, proof.ColdPid];
   const passage = Array.isArray(proof.PassageReceipts) ? proof.PassageReceipts : [];
+  const storage = Array.isArray(proof.StorageHashes) ? proof.StorageHashes : [];
   const receipts = [proof.RestoreReceipt, proof.OpenReceipt, proof.CloseReceipt, ...passage];
   if (proof.Case !== 'settlement-box-cold-storage' || proof.Status !== 'confirmed'
     || proof.NativePieces !== expectedCount || proof.DoorClosed !== true || proof.ColdPassageVerified !== true
     || !pids.every(pid => Number.isSafeInteger(pid) && pid > 0) || pids[0] === pids[1]
     || !starts.every(Number.isFinite) || starts[0] >= starts[1]
     || typeof proof.StageSha256 !== 'string' || !sha256.test(proof.StageSha256)
-    || !Array.isArray(proof.StorageHashes) || !proof.StorageHashes.length
-    || proof.StorageHashes.some(item => typeof item?.name !== 'string' || !item.name || typeof item.sha256 !== 'string' || !sha256.test(item.sha256))
+    || !storage.length || storage.some(item => typeof item?.name !== 'string' || !storageBasename.test(item.name)
+      || typeof item.sha256 !== 'string' || !sha256.test(item.sha256))
+    || new Set(storage.map(item => item.name.toLowerCase())).size !== storage.length
     || receipts.length !== 6 || new Set(receipts).size !== receipts.length
     || !receipts.every(id => typeof id === 'string' && id.length > 0)) {
     throw new Error('Incomplete native restart and passage evidence');

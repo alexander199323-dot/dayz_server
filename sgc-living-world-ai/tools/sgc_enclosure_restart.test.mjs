@@ -42,3 +42,15 @@ test('rejects missing pieces and changed classes, yaw or durability', () => {
   assert.throws(() => verifyEnclosureRestart(proof, saveLog, log('cold', 'cold-id', -175, 95)), /changed class, yaw or health/);
   assert.throws(() => verifyEnclosureRestart(proof, saveLog, log('cold', 'cold-id', -180, 94)), /changed class, yaw or health/);
 });
+
+test('requires complete piece evidence before the native checkpoint and distinct storage files', () => {
+  const lines = coldLog.split('\r\n');
+  const last = lines.pop();
+  assert.throws(() => verifyEnclosureRestart(proof, saveLog, [last, ...lines].join('\r\n')), /complete checkpoint/);
+  assert.throws(() => verifyEnclosureRestart(proof, saveLog,
+    [...lines, '[SgcEnclosurePiece] phase=cold index=0 corrupt', last].join('\r\n')), /invalid enclosure evidence/);
+  for (const names of [['dynamic_001.001', 'Dynamic_001.001'], ['../dynamic_001.001']]) {
+    const StorageHashes = names.map(name => ({ name, sha256: hash }));
+    assert.throws(() => verifyEnclosureRestart({ ...proof, StorageHashes }, saveLog, coldLog), /restart and passage/);
+  }
+});

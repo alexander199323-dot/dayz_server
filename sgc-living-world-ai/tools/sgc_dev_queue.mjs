@@ -69,11 +69,17 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
   }
   let issues;
   try { issues = await response.json(); } catch { return { status: 'invalid_response', assignments: [] }; }
+  let listed;
   if (retainedIssue !== undefined) {
     if (issues?.number !== retainedIssue) return { status: 'invalid_response', assignments: [] };
     issues = [issues];
   } else if (!Array.isArray(issues) || issues.length > 50) {
     return { status: 'invalid_response', assignments: [] };
+  } else {
+    listed = new Set(issues.map(issue => issue?.number));
+    if (listed.size !== issues.length || [...listed].some(number => !Number.isSafeInteger(number) || number <= 0)) {
+      return { status: 'invalid_response', assignments: [] };
+    }
   }
 
   const completed = new Set(completedTasks);
@@ -90,7 +96,6 @@ export async function readApprovedAssignments({ approvedIssues, trustedAuthors, 
   if (retainedIssue === undefined && issues.length === 50) {
     // A full first page can hide an older locally approved issue. Resolve only
     // missing approvals, using the existing authenticated exact-issue checks.
-    const listed = new Set(issues.map(issue => issue?.number));
     for (const [number, approval] of approvals) {
       if (listed.has(number) || completed.has(approval.taskId)) continue;
       const result = await readApprovedAssignments({

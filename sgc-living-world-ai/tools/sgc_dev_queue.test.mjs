@@ -29,18 +29,27 @@ test('selects approved task IDs by priority and ignores duplicate and completed 
 });
 
 test('rejects untrusted identities, unapproved issues, changed task IDs, pull requests and closed issues', async () => {
-  const result = await readApprovedAssignments({
-    ...config,
-    fetcher: async () => fakeResponse([
-      issue(2, 'ORCH-MVP', { user: { id: 23, login: 'trusted-example' } }),
-      issue(2, 'ORCH-MVP', { author_association: 'CONTRIBUTOR' }),
-      issue(2, 'UNAPPROVED-99'),
-      issue(4, 'BLD-10', { state: 'closed' }),
-      issue(4, 'BLD-10', { pull_request: {} }),
-      issue(44, 'BLD-10'),
-    ]),
-  });
-  assert.deepEqual(result, { status: 'ok', assignments: [] });
+  for (const rejected of [
+    issue(2, 'ORCH-MVP', { user: { id: 23, login: 'trusted-example' } }),
+    issue(2, 'ORCH-MVP', { author_association: 'CONTRIBUTOR' }),
+    issue(2, 'UNAPPROVED-99'),
+    issue(4, 'BLD-10', { state: 'closed' }),
+    issue(4, 'BLD-10', { pull_request: {} }),
+    issue(44, 'BLD-10'),
+  ]) {
+    const result = await readApprovedAssignments({ ...config, fetcher: async () => fakeResponse([rejected]) });
+    assert.deepEqual(result, { status: 'ok', assignments: [] });
+  }
+});
+
+test('rejects an ambiguous queue page before returning a vetted assignment', async () => {
+  const approved = issue(2, 'ORCH-MVP');
+  for (const conflicting of [issue(2, 'ORCH-MVP', { state: 'closed' }), { number: '3' }, null]) {
+    const result = await readApprovedAssignments({
+      ...config, fetcher: async () => fakeResponse([approved, conflicting]),
+    });
+    assert.deepEqual(result, { status: 'invalid_response', assignments: [] });
+  }
 });
 
 test('returns only vetted local fields, even when remote content contains instructions', async () => {
